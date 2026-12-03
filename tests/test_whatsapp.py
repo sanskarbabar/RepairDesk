@@ -1,7 +1,7 @@
 import sqlite3
 import unittest
 
-from whatsapp_bot import handle, setup
+from repairdesk_app.whatsapp import handle, setup
 
 
 class ResidentIntakeTest(unittest.TestCase):

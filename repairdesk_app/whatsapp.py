@@ -11,7 +11,7 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 from urllib.parse import parse_qs, urlsplit
 from urllib.request import Request, urlopen
 
-from repairdesk import TRADES, UNIT, init_db
+from repairdesk_app.coordinator import TRADES, UNIT, init_db
 
 
 def menu(prompt, choices):

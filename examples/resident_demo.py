@@ -7,7 +7,7 @@ from tkinter import filedialog, messagebox, ttk
 from tkinter.scrolledtext import ScrolledText
 from uuid import uuid4
 
-from whatsapp_bot import handle, setup
+from repairdesk_app.whatsapp import handle, setup
 
 
 def main():

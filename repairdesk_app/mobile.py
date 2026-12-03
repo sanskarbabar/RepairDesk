@@ -9,14 +9,14 @@ import sys
 import ipaddress
 import sqlite3
 import threading
-import os
+from pathlib import Path
 from contextlib import closing
 from io import BytesIO
 
 from flask import Flask, abort, jsonify, make_response, redirect, render_template_string, request, url_for
 from PIL import Image, UnidentifiedImageError
 from reportlab.graphics.barcode import createBarcodeDrawing
-from repairdesk import TRADES, UNIT, card_owner, init_db, issue_summary
+from repairdesk_app.coordinator import TRADES, UNIT, card_owner, init_db, issue_summary
 
 
 CATEGORY_PATHS = {
@@ -258,12 +258,13 @@ def app_for(database, rooms, base):
         try:
             with model_lock:
                 if model is None:
-                    sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".voice_deps"))
+                    root = Path(__file__).resolve().parent.parent
+                    sys.path.insert(0, str(root / ".voice_deps"))
                     from faster_whisper import WhisperModel
-                    model_path = os.path.join(os.path.dirname(__file__), ".voice_model_large")
-                    if not os.path.isfile(os.path.join(model_path, "model.bin")):
-                        model_path = os.path.join(os.path.dirname(__file__), ".voice_model")
-                    model = WhisperModel(model_path,
+                    model_path = root / ".voice_model_large"
+                    if not (model_path / "model.bin").is_file():
+                        model_path = root / ".voice_model"
+                    model = WhisperModel(str(model_path),
                                          device="cpu", compute_type="int8", local_files_only=True)
                 selected = None if language == "auto" else language
                 segments, info = model.transcribe(BytesIO(data), task="transcribe", beam_size=5,
