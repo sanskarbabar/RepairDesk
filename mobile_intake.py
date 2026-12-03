@@ -19,6 +19,13 @@ from reportlab.graphics.barcode import createBarcodeDrawing
 from repairdesk import TRADES, UNIT, init_db, issue_summary
 
 
+CATEGORY_PATHS = {
+    "Plumbing": "M7 4h8 M11 3v5 M3 9v7 M3 11h5l2-2h4l2 2h2a3 3 0 0 1 3 3v2h-5v-1h-4l-2 1H3 M19 18s-1.5 1.8-1.5 2.7a1.5 1.5 0 0 0 3 0C20.5 19.8 19 18 19 18Z",
+    "Electrical": "M9 18v-1c0-2-3.5-3.4-3.5-7a6.5 6.5 0 0 1 13 0c0 3.6-3.5 5-3.5 7v1Z M10 21h4 M10 10l2 2 2-2 M12 12v5",
+    "Lift service": "M4 8h16v13H4Z M12 9v11 M6 5l2-2 2 2 M8 3v3 M14 4l2 2 2-2 M16 3v3",
+    "Other": "M14 7a5 5 0 0 0-6 6L3.5 17.5a2.1 2.1 0 0 0 3 3L12 15a5 5 0 0 0 6-6l-3 3-3-3 3-3Z",
+}
+
 STYLE = """<meta name="viewport" content="width=device-width,initial-scale=1">
 <link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=DM+Serif+Text&display=swap" rel="stylesheet">
@@ -29,8 +36,9 @@ main{max-width:520px;margin:auto;padding:26px 22px 48px}small.brand{font-weight:
 .hero{margin:36px 0 25px}h1{font:normal 36px/1.08 'DM Serif Text',serif;letter-spacing:-.025em;margin:10px 0}
 .subtitle{color:#64776c;line-height:1.5;margin:0}.badge{display:inline-block;background:#dcece0;color:#245d40;padding:7px 12px;border-radius:30px;font-size:13px;font-weight:700}
 .panel{background:#fff;border:1px solid #e3e9df;border-radius:22px;padding:22px;box-shadow:0 12px 35px #2348300a}
-label.legend{display:block;font-weight:700;margin:0 0 10px}.section{margin-bottom:24px}.hint{color:#728076;font-size:13px;line-height:1.5}
-.choices{display:grid;grid-template-columns:1fr 1fr;gap:9px}.choice input{position:absolute;opacity:0}.choice span{display:flex;min-height:62px;align-items:center;gap:10px;padding:12px;border:1px solid #dbe5db;border-radius:13px;font-size:14px;font-weight:600;cursor:pointer}
+.legend{display:block;font-weight:700;margin:0 0 10px}.section{margin-bottom:24px;min-width:0}.hint{color:#63756a;font-size:13px;line-height:1.5}
+.choices{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}.choice{position:relative}.choice input{position:absolute;opacity:0}.choice>span{display:flex;flex-direction:column;align-items:flex-start;gap:8px;padding:12px;border:1px solid #dbe5db;border-radius:13px;font-size:14px;font-weight:700;cursor:pointer}
+.choice svg{display:block;width:38px;height:38px;padding:7px;border-radius:11px;background:#e0f0fa;color:#23638b}.choice:nth-child(2) svg{background:#fff0cf;color:#885800}.choice:nth-child(3) svg{background:#ede7fc;color:#624595}.choice:nth-child(4) svg{background:#e6eeec;color:#45665b}
 .choice input:checked+span{border-color:#26734e;background:#e8f4ea;color:#185637;box-shadow:inset 0 0 0 1px #26734e}.choice input:focus-visible+span{outline:3px solid #92c9a3}
 .icon{font-size:21px}.field{width:100%;font:inherit;color:inherit;border:1px solid #dbe5db;border-radius:13px;padding:14px;background:#fafcf9}
 textarea{resize:vertical;min-height:110px}.field:focus{outline:2px solid #7dbb94;border-color:transparent}.counter{text-align:right;font-size:12px;color:#75877a;margin-top:5px}
@@ -41,7 +49,13 @@ button{width:100%;border:0;border-radius:13px;background:#17563e;color:white;fon
 button:disabled{opacity:.65}.foot{color:#7b8a7e;font-size:12px;text-align:center;margin:18px 0 0}
 .status{display:flex;gap:14px;align-items:center;background:#edf6ee;border-radius:16px;padding:17px;margin:20px 0}.status-icon{display:grid;place-items:center;background:#d5ead8;border-radius:50%;width:44px;height:44px;font-size:22px}.status strong{display:block}.status small{color:#62796a}
 .steps{list-style:none;padding:0;margin:25px 0}.steps li{position:relative;padding:0 0 22px 36px;color:#829087}.steps li:before{content:'';position:absolute;left:5px;top:4px;width:12px;height:12px;border:2px solid #c5d2c6;border-radius:50%;background:white}.steps li:not(:last-child):after{content:'';position:absolute;left:12px;top:21px;width:2px;height:26px;background:#dce6dc}.steps li.done{color:#20583b;font-weight:700}.steps li.done:before{background:#2b8052;border-color:#2b8052}
-article{break-inside:avoid;border:1px dashed #aaa;padding:16px;text-align:center;margin:12px}article img{width:190px;height:190px}
+.qr-card{break-inside:avoid;border:1px dashed #aaa;padding:16px;text-align:center;margin:12px}.qr-card img{width:190px;height:190px}
+.new-request,.progress-link{display:flex;align-items:center;justify-content:space-between;min-height:48px;text-decoration:none;font-weight:700}
+.new-request{padding:12px 18px;background:#184f3d;color:white;border-radius:14px;margin-bottom:20px}.new-request span{font-size:22px}
+.request-card{background:white;border:1px solid #dbe5dc;border-radius:18px;padding:16px 18px 0;margin-bottom:12px;box-shadow:0 3px 14px #173e3109}
+.request-meta{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;color:#526558}.request-card h2{margin:14px 0 16px;font-size:20px;line-height:1.28;overflow-wrap:anywhere}
+.request-state{border-radius:20px;padding:5px 10px;font-size:12px;font-weight:700;color:#275f83;background:#e5f2fa}.request-state[data-status="In progress"]{background:#fff1cf;color:#795500}.request-state[data-status="Resolved"]{background:#dff1e5;color:#245f40}
+.progress-link{border-top:1px solid #e3eae4;color:#205a40;font-size:14px}.progress-link span{font-size:20px}
 @media print{body{background:white}button{display:none}main{max-width:none}.panel{box-shadow:none}}
 </style>"""
 
@@ -85,7 +99,7 @@ def app_for(database, rooms, base):
         with closing(sqlite3.connect(database)) as db:
             card_rooms = sorted(set(rooms).union(row[0] for row in db.execute("SELECT DISTINCT room FROM resident_cards")))
         return page("Room QR cards", """<div class=hero><h1>{{title}}</h1><p class=subtitle>Place a card in each flat for quick repair requests.</p></div><button onclick="window.print()">Print cards</button>
-        {% for room in rooms %}<article><h2>Flat {{room}}</h2><img alt="Repair request QR code" src="{{url_for('qr',room=room)}}">
+        {% for room in rooms %}<article class=qr-card><h2>Flat {{room}}</h2><img alt="Repair request QR code" src="{{url_for('qr',room=room)}}">
         <p>Scan to report a repair</p></article>{% endfor %}""", rooms=card_rooms)
 
     @app.get("/qr/<room>")
@@ -128,10 +142,10 @@ def app_for(database, rooms, base):
                 if rows:
                     return finish(make_response(page("Your requests", """
                     <div class=hero><span class=badge>Flat {{room}}</span><h1>Your requests</h1></div>
-                    <p><a href="?new=1">＋ Report a new issue</a></p>
-                    {% for token,number,status,summary in tickets %}<article class=panel>
-                    <small>Repair #{{number}}</small><h2>{{summary}}</h2><p class=badge>{{status}}</p>
-                    <p><a href="{{url_for('receipt',token=token)}}">View progress</a></p></article>{% endfor %}
+                    <a class=new-request href="?new=1">Report a new issue<span aria-hidden=true>＋</span></a>
+                    {% for token,number,status,summary in tickets %}<article class=request-card>
+                    <div class=request-meta><small>Repair #{{number}}</small><span class=request-state data-status="{{status}}">{{status}}</span></div>
+                    <h2>{{summary}}</h2><a class=progress-link href="{{url_for('receipt',token=token)}}" aria-label="View progress for repair {{number}}">View progress<span aria-hidden=true>→</span></a></article>{% endfor %}
                     """, room=room, tickets=[(t,i,s,issue_summary(r)) for t,i,s,r in rows])))
             response = make_response(page("Report a repair", """
             <div class=hero><span class=badge>⌂ &nbsp; Flat {{room}}</span><h1>Let's get it<br>fixed.</h1>
@@ -139,7 +153,7 @@ def app_for(database, rooms, base):
             <form class=panel method=post enctype="multipart/form-data" id=repair-form><input type=hidden name=token value="{{token}}">
             <fieldset class=section style="border:0;padding:0"><legend class=legend>What needs attention?</legend>
             <div class=choices>{% for t,icon in trades %}<label class=choice><input type=radio name=trade value="{{t}}" {% if loop.first %}checked{% endif %}>
-            <span><span class=icon aria-hidden=true>{{icon}}</span>{{t}}</span></label>{% endfor %}</div></fieldset>
+            <span><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="{{icon}}"/></svg>{{t}}</span></label>{% endfor %}</div></fieldset>
             <div class=section><span class=legend>Describe it by voice</span>
             <label class=hint for=language>Spoken language</label>
             <select id=language class=field style="margin:8px 0 12px">
@@ -201,7 +215,7 @@ def app_for(database, rooms, base):
               preview.style.display=file?'block':'none'; if(file){previewUrl=URL.createObjectURL(file);preview.src=previewUrl;}});
             document.getElementById('repair-form').addEventListener('submit',()=>{const button=document.getElementById('submit');button.disabled=true;button.textContent='Sending…';});
             </script>""", room=room, token=secrets.token_urlsafe(32),
-            trades=[("Plumbing","◉"),("Electrical","ϟ"),("Lift service","↕"),("Other","✦")]))
+            trades=CATEGORY_PATHS.items()))
             return finish(response)
         token = request.form.get("token", "")
         if not re.fullmatch(r"[A-Za-z0-9_-]{43}", token):
