@@ -1,5 +1,7 @@
 """Room QR cards and resident intake for a trusted local Wi-Fi network."""
 import argparse
+import hashlib
+import re
 import secrets
 import socket
 import subprocess
@@ -14,7 +16,7 @@ from io import BytesIO
 from flask import Flask, abort, jsonify, make_response, redirect, render_template_string, request, url_for
 from PIL import Image, UnidentifiedImageError
 from reportlab.graphics.barcode import createBarcodeDrawing
-from repairdesk import TRADES, UNIT, init_db
+from repairdesk import TRADES, UNIT, init_db, issue_summary
 
 
 STYLE = """<meta name="viewport" content="width=device-width,initial-scale=1">
@@ -52,6 +54,9 @@ def app_for(database, rooms, base):
     with closing(sqlite3.connect(database)) as db, db:
         init_db(db)
         db.execute("CREATE TABLE IF NOT EXISTS mobile_receipts(token TEXT PRIMARY KEY, report_id INTEGER UNIQUE)")
+        db.execute("""CREATE TABLE IF NOT EXISTS receipt_history(
+            token TEXT PRIMARY KEY REFERENCES mobile_receipts(token), owner TEXT NOT NULL)""")
+        db.execute("CREATE INDEX IF NOT EXISTS receipt_owner ON receipt_history(owner)")
         db.execute("INSERT OR REPLACE INTO intake_settings(key,value) VALUES('base_url',?)", (base.rstrip("/"),))
 
     def known_room(room):
@@ -60,13 +65,13 @@ def app_for(database, rooms, base):
         with closing(sqlite3.connect(database)) as db:
             return bool(db.execute("SELECT 1 FROM resident_cards WHERE room=? LIMIT 1", (room,)).fetchone())
 
-    @app.get("/resident/<card>")
+    @app.route("/resident/<card>", methods=["GET", "POST"])
     def resident_card(card):
         with closing(sqlite3.connect(database)) as db:
             row = db.execute("SELECT room FROM resident_cards WHERE card=?", (card,)).fetchone()
         if not row:
             abort(404)
-        return redirect(url_for("intake", room=row[0]))
+        return resident_intake(row[0], card)
 
     def page(title, template, **values):
         return render_template_string("<!doctype html><html lang=en><title>RepairDesk</title>" + STYLE +
@@ -96,7 +101,38 @@ def app_for(database, rooms, base):
     def intake(room):
         if not known_room(room):
             abort(404)
+        return resident_intake(room)
+
+    def resident_intake(room, card=None):
+        device = request.cookies.get("repairdesk_device", "")
+        new_device = not re.fullmatch(r"[A-Za-z0-9_-]{43}", device)
+        if new_device:
+            device = secrets.token_urlsafe(32)
+        identity = "card:" + card if card else "device:" + device
+        owner = hashlib.sha256(identity.encode()).hexdigest()
+
+        def finish(response):
+            response.headers["Cache-Control"] = "no-store"
+            response.headers["Referrer-Policy"] = "no-referrer"
+            if not card and new_device:
+                response.set_cookie("repairdesk_device", device, max_age=365*86400,
+                                    secure=request.is_secure, httponly=True, samesite="Lax")
+            return response
+
         if request.method == "GET":
+            if request.args.get("new") != "1":
+                with closing(sqlite3.connect(database)) as db:
+                    rows = db.execute("""SELECT m.token,r.id,r.status,r.text FROM receipt_history h
+                        JOIN mobile_receipts m ON m.token=h.token JOIN reports r ON r.id=m.report_id
+                        WHERE h.owner=? AND r.unit=? ORDER BY r.id DESC""", (owner, room)).fetchall()
+                if rows:
+                    return finish(make_response(page("Your requests", """
+                    <div class=hero><span class=badge>Flat {{room}}</span><h1>Your requests</h1></div>
+                    <p><a href="?new=1">＋ Report a new issue</a></p>
+                    {% for token,number,status,summary in tickets %}<article class=panel>
+                    <small>Repair #{{number}}</small><h2>{{summary}}</h2><p class=badge>{{status}}</p>
+                    <p><a href="{{url_for('receipt',token=token)}}">View progress</a></p></article>{% endfor %}
+                    """, room=room, tickets=[(t,i,s,issue_summary(r)) for t,i,s,r in rows])))
             response = make_response(page("Report a repair", """
             <div class=hero><span class=badge>⌂ &nbsp; Flat {{room}}</span><h1>Let's get it<br>fixed.</h1>
             <p class=subtitle>Tell us what needs attention and we'll get it to the right person.</p></div>
@@ -166,10 +202,8 @@ def app_for(database, rooms, base):
             document.getElementById('repair-form').addEventListener('submit',()=>{const button=document.getElementById('submit');button.disabled=true;button.textContent='Sending…';});
             </script>""", room=room, token=secrets.token_urlsafe(32),
             trades=[("Plumbing","◉"),("Electrical","ϟ"),("Lift service","↕"),("Other","✦")]))
-            response.headers["Cache-Control"] = "no-store"
-            return response
+            return finish(response)
         token = request.form.get("token", "")
-        import re
         if not re.fullmatch(r"[A-Za-z0-9_-]{43}", token):
             abort(400)
         trade = request.form.get("trade")
@@ -197,7 +231,8 @@ def app_for(database, rooms, base):
                 if photo:
                     db.execute("INSERT INTO attachments VALUES(?,?,?)", (key, mime, photo))
                 db.execute("INSERT INTO mobile_receipts VALUES(?,?)", (token, key))
-        return redirect(url_for("receipt", token=token), code=303)
+                db.execute("INSERT INTO receipt_history(token,owner) VALUES(?,?)", (token, owner))
+        return finish(redirect(url_for("receipt", token=token), code=303))
 
     @app.post("/transcribe")
     def transcribe():
