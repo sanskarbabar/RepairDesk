@@ -1,6 +1,7 @@
 """RepairDesk — a local maintenance intake desk for apartment managers."""
 
 import argparse
+import hashlib
 import json
 import re
 import secrets
@@ -127,6 +128,16 @@ def init_db(db):
             id INTEGER PRIMARY KEY, name TEXT NOT NULL COLLATE NOCASE,
             room TEXT NOT NULL, card TEXT NOT NULL UNIQUE, UNIQUE(room,name));
         CREATE TABLE IF NOT EXISTS intake_settings(key TEXT PRIMARY KEY, value TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS mobile_receipts(token TEXT PRIMARY KEY, report_id INTEGER UNIQUE);
+        CREATE TABLE IF NOT EXISTS receipt_history(
+            token TEXT PRIMARY KEY REFERENCES mobile_receipts(token), owner TEXT NOT NULL);
+        CREATE INDEX IF NOT EXISTS receipt_owner ON receipt_history(owner);
+        CREATE TABLE IF NOT EXISTS resident_owners(
+            resident_id INTEGER PRIMARY KEY REFERENCES resident_cards(id), owner TEXT NOT NULL UNIQUE);
+        CREATE VIEW IF NOT EXISTS report_residents AS
+            SELECT m.report_id,c.id AS resident_id,c.name,c.room
+            FROM mobile_receipts m JOIN receipt_history h ON h.token=m.token
+            JOIN resident_owners o ON o.owner=h.owner JOIN resident_cards c ON c.id=o.resident_id;
         CREATE TABLE IF NOT EXISTS reports(
             id INTEGER PRIMARY KEY, unit TEXT, trade TEXT, text TEXT UNIQUE,
             status TEXT DEFAULT 'Open');
@@ -143,6 +154,16 @@ def init_db(db):
             INSERT INTO status_history(report_id,status) VALUES(NEW.id,NEW.status);
         END;
     """)
+    with db:
+        db.execute("BEGIN IMMEDIATE")
+        missing = db.execute("""SELECT id,card FROM resident_cards
+            WHERE id NOT IN (SELECT resident_id FROM resident_owners)""").fetchall()
+        db.executemany("INSERT INTO resident_owners(resident_id,owner) VALUES(?,?)",
+                       ((key, card_owner(card)) for key, card in missing))
+
+
+def card_owner(card):
+    return hashlib.sha256(("card:" + card).encode()).hexdigest()
 
 
 def register_resident(db, name, room):
@@ -154,7 +175,10 @@ def register_resident(db, name, room):
     with db:
         db.execute("""INSERT INTO resident_cards(name,room,card) VALUES(?,?,?)
                       ON CONFLICT(room,name) DO NOTHING""", (name, room, secrets.token_urlsafe(20)))
-        return db.execute("SELECT room,card FROM resident_cards WHERE room=? AND name=?", (room, name)).fetchone()
+        key, card = db.execute("SELECT id,card FROM resident_cards WHERE room=? AND name=?", (room, name)).fetchone()
+        db.execute("INSERT INTO resident_owners VALUES(?,?) ON CONFLICT(resident_id) DO NOTHING",
+                   (key, card_owner(card)))
+        return room, card
 
 
 def resident_dialog(root, db):
@@ -244,14 +268,17 @@ def main():
     incident_filter = tk.StringVar(value="All reports")
     chooser = ttk.Combobox(filters_bar, textvariable=incident_filter, state="readonly", width=45)
     chooser.pack(side="left", fill="x", expand=True)
+    ttk.Label(filters_bar, text="Resident").pack(side="left", padx=8)
+    resident_filter = ttk.Combobox(filters_bar, state="readonly", width=24)
+    resident_filter.pack(side="left")
     list_frame = ttk.Frame(panel)
     list_frame.pack(fill="both", expand=True)
-    queue = ttk.Treeview(list_frame, columns=("Ticket", "Unit", "Trade", "Status", "Attention", "Report"),
+    queue = ttk.Treeview(list_frame, columns=("Ticket", "Unit", "Resident", "Trade", "Status", "Attention", "Report"),
                          show="tree headings", selectmode="extended")
     queue.heading("#0", text="Date received")
     queue.column("#0", width=145, minwidth=120, stretch=False)
     queue.tag_configure("priority", background="#ffebd6")
-    for col, width in zip(queue["columns"], (65, 80, 120, 110, 110, 430)):
+    for col, width in zip(queue["columns"], (60, 65, 130, 100, 95, 95, 340)):
         queue.heading(col, text="Main issue" if col == "Report" else col)
         queue.column(col, width=width, minwidth=60, stretch=(col == "Report"))
     scrollbar = ttk.Scrollbar(list_frame, orient="vertical", command=queue.yview)
@@ -272,12 +299,20 @@ def main():
         queue.delete(*queue.get_children())
         dated = db.execute("""
             SELECT r.id,r.unit,r.trade,r.status,r.text,
-                CASE WHEN h.status='Open' THEN date(h.changed_at,'localtime') END
+                CASE WHEN h.status='Open' THEN date(h.changed_at,'localtime') END,p.resident_id,p.name
             FROM reports r LEFT JOIN status_history h
               ON h.rowid=(SELECT MIN(h2.rowid) FROM status_history h2 WHERE h2.report_id=r.id)
+            LEFT JOIN report_residents p ON p.report_id=r.id
         """).fetchall()
         rows = [row[:5] for row in dated]
         dates = {row[0]: row[5] for row in dated}
+        owners = {row[0]: (row[6], row[7]) for row in dated}
+        resident_options = {f"{name} · {room}": key for key,name,room in
+                            db.execute("SELECT id,name,room FROM resident_cards ORDER BY name,room")}
+        resident_filter["values"] = ["All residents", "Unlinked requests", *resident_options]
+        if resident_filter.get() not in resident_filter["values"]:
+            resident_filter.current(0)
+        selection = resident_filter.get()
         groups = incidents(rows)
         filters = {}
         shared = set()
@@ -300,6 +335,7 @@ def main():
 
         visible[:] = sorted((row for row in rows
                              if (selected_ids is None or row[0] in selected_ids)
+                             and (selection == "All residents" or owners[row[0]][0] == resident_options.get(selection))
                              and (status_filter.get() == "All" or row[3] == status_filter.get())),
                             key=lambda row: (dates[row[0]] or "", -rank(row), row[0]), reverse=True)
         date_groups = {}
@@ -311,7 +347,7 @@ def main():
             date = dates[key] or "Date unknown"
             if date not in date_groups:
                 date_groups[date] = queue.insert("", "end", text=date, open=True)
-            queue.insert(date_groups[date], "end", iid=str(key), values=[f"#{key}", unit, trade, status, attention, issue_summary(report)],
+            queue.insert(date_groups[date], "end", iid=str(key), values=[f"#{key}", unit, owners[key][1] or "Unlinked", trade, status, attention, issue_summary(report)],
                          tags=("priority",) if level == 0 else ())
         total, active = db.execute("SELECT count(*),count(CASE WHEN status!='Resolved' THEN 1 END) FROM reports").fetchone()
         info.set(f"{active} active requests     ·     {total} total     ·     {len(groups)} possible shared issues")
@@ -342,6 +378,7 @@ def main():
                 messagebox.showerror("Export failed", str(error))
 
     chooser.bind("<<ComboboxSelected>>", refresh)
+    resident_filter.bind("<<ComboboxSelected>>", refresh)
 
     def add_reports():
         dialog = tk.Toplevel(root)

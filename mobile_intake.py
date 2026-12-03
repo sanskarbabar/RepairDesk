@@ -16,7 +16,7 @@ from io import BytesIO
 from flask import Flask, abort, jsonify, make_response, redirect, render_template_string, request, url_for
 from PIL import Image, UnidentifiedImageError
 from reportlab.graphics.barcode import createBarcodeDrawing
-from repairdesk import TRADES, UNIT, init_db, issue_summary
+from repairdesk import TRADES, UNIT, card_owner, init_db, issue_summary
 
 
 CATEGORY_PATHS = {
@@ -67,10 +67,6 @@ def app_for(database, rooms, base):
     model = None
     with closing(sqlite3.connect(database)) as db, db:
         init_db(db)
-        db.execute("CREATE TABLE IF NOT EXISTS mobile_receipts(token TEXT PRIMARY KEY, report_id INTEGER UNIQUE)")
-        db.execute("""CREATE TABLE IF NOT EXISTS receipt_history(
-            token TEXT PRIMARY KEY REFERENCES mobile_receipts(token), owner TEXT NOT NULL)""")
-        db.execute("CREATE INDEX IF NOT EXISTS receipt_owner ON receipt_history(owner)")
         db.execute("INSERT OR REPLACE INTO intake_settings(key,value) VALUES('base_url',?)", (base.rstrip("/"),))
 
     def known_room(room):
@@ -122,8 +118,7 @@ def app_for(database, rooms, base):
         new_device = not re.fullmatch(r"[A-Za-z0-9_-]{43}", device)
         if new_device:
             device = secrets.token_urlsafe(32)
-        identity = "card:" + card if card else "device:" + device
-        owner = hashlib.sha256(identity.encode()).hexdigest()
+        owner = card_owner(card) if card else hashlib.sha256(("device:" + device).encode()).hexdigest()
 
         def finish(response):
             response.headers["Cache-Control"] = "no-store"
