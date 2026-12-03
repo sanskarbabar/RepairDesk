@@ -1,0 +1,5 @@
+Flask>=3,<4
+cheroot>=10
+cryptography>=42
+Pillow>=10
+reportlab>=4

@@ -1,0 +1,12 @@
+__pycache__/
+.voice_deps/
+.voice_model/
+.voice_model_large/
+cloudflared.exe
+*.sqlite
+*.sqlite-*
+.env
+.env.*
+!.env.example
+*.pem
+*.key

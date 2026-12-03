@@ -1,0 +1,294 @@
+"""Room QR cards and resident intake for a trusted local Wi-Fi network."""
+import argparse
+import secrets
+import socket
+import subprocess
+import sys
+import ipaddress
+import sqlite3
+import threading
+import os
+from contextlib import closing
+from io import BytesIO
+
+from flask import Flask, abort, jsonify, make_response, redirect, render_template_string, request, url_for
+from PIL import Image, UnidentifiedImageError
+from reportlab.graphics.barcode import createBarcodeDrawing
+from repairdesk import TRADES, UNIT, init_db
+
+
+STYLE = """<meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=DM+Serif+Text&display=swap" rel="stylesheet">
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f3f5ef;color:#183b31;font:16px 'DM Sans',sans-serif}
+main{max-width:520px;margin:auto;padding:26px 22px 48px}small.brand{font-weight:700;letter-spacing:.02em;font-size:17px}
+.brandmark{display:inline-grid;place-items:center;width:34px;height:34px;border-radius:11px;background:#184f3d;color:#fff;margin-right:9px}
+.hero{margin:36px 0 25px}h1{font:normal 36px/1.08 'DM Serif Text',serif;letter-spacing:-.025em;margin:10px 0}
+.subtitle{color:#64776c;line-height:1.5;margin:0}.badge{display:inline-block;background:#dcece0;color:#245d40;padding:7px 12px;border-radius:30px;font-size:13px;font-weight:700}
+.panel{background:#fff;border:1px solid #e3e9df;border-radius:22px;padding:22px;box-shadow:0 12px 35px #2348300a}
+label.legend{display:block;font-weight:700;margin:0 0 10px}.section{margin-bottom:24px}.hint{color:#728076;font-size:13px;line-height:1.5}
+.choices{display:grid;grid-template-columns:1fr 1fr;gap:9px}.choice input{position:absolute;opacity:0}.choice span{display:flex;min-height:62px;align-items:center;gap:10px;padding:12px;border:1px solid #dbe5db;border-radius:13px;font-size:14px;font-weight:600;cursor:pointer}
+.choice input:checked+span{border-color:#26734e;background:#e8f4ea;color:#185637;box-shadow:inset 0 0 0 1px #26734e}.choice input:focus-visible+span{outline:3px solid #92c9a3}
+.icon{font-size:21px}.field{width:100%;font:inherit;color:inherit;border:1px solid #dbe5db;border-radius:13px;padding:14px;background:#fafcf9}
+textarea{resize:vertical;min-height:110px}.field:focus{outline:2px solid #7dbb94;border-color:transparent}.counter{text-align:right;font-size:12px;color:#75877a;margin-top:5px}
+.upload{position:relative;display:block;border:1px dashed #9ab6a1;border-radius:14px;padding:18px;background:#f6faf6;text-align:center;color:#245c3e;cursor:pointer;font-weight:700}
+.upload input{position:absolute;inset:0;width:100%;height:100%;opacity:0;cursor:pointer}.upload small{display:block;font-weight:400;color:#718176;margin-top:4px}
+.preview{display:none;width:100%;max-height:220px;object-fit:cover;border-radius:12px;margin-top:12px}
+button{width:100%;border:0;border-radius:13px;background:#17563e;color:white;font:700 16px 'DM Sans',sans-serif;padding:16px;cursor:pointer}
+button:disabled{opacity:.65}.foot{color:#7b8a7e;font-size:12px;text-align:center;margin:18px 0 0}
+.status{display:flex;gap:14px;align-items:center;background:#edf6ee;border-radius:16px;padding:17px;margin:20px 0}.status-icon{display:grid;place-items:center;background:#d5ead8;border-radius:50%;width:44px;height:44px;font-size:22px}.status strong{display:block}.status small{color:#62796a}
+.steps{list-style:none;padding:0;margin:25px 0}.steps li{position:relative;padding:0 0 22px 36px;color:#829087}.steps li:before{content:'';position:absolute;left:5px;top:4px;width:12px;height:12px;border:2px solid #c5d2c6;border-radius:50%;background:white}.steps li:not(:last-child):after{content:'';position:absolute;left:12px;top:21px;width:2px;height:26px;background:#dce6dc}.steps li.done{color:#20583b;font-weight:700}.steps li.done:before{background:#2b8052;border-color:#2b8052}
+article{break-inside:avoid;border:1px dashed #aaa;padding:16px;text-align:center;margin:12px}article img{width:190px;height:190px}
+@media print{body{background:white}button{display:none}main{max-width:none}.panel{box-shadow:none}}
+</style>"""
+
+
+def app_for(database, rooms, base):
+    app = Flask(__name__)
+    app.config["MAX_CONTENT_LENGTH"] = 6 * 1024 * 1024
+    model_lock = threading.Lock()
+    model = None
+    with closing(sqlite3.connect(database)) as db, db:
+        init_db(db)
+        db.execute("CREATE TABLE IF NOT EXISTS mobile_receipts(token TEXT PRIMARY KEY, report_id INTEGER UNIQUE)")
+        db.execute("INSERT OR REPLACE INTO intake_settings(key,value) VALUES('base_url',?)", (base.rstrip("/"),))
+
+    def known_room(room):
+        if room in rooms:
+            return True
+        with closing(sqlite3.connect(database)) as db:
+            return bool(db.execute("SELECT 1 FROM resident_cards WHERE room=? LIMIT 1", (room,)).fetchone())
+
+    @app.get("/resident/<card>")
+    def resident_card(card):
+        with closing(sqlite3.connect(database)) as db:
+            row = db.execute("SELECT room FROM resident_cards WHERE card=?", (card,)).fetchone()
+        if not row:
+            abort(404)
+        return redirect(url_for("intake", room=row[0]))
+
+    def page(title, template, **values):
+        return render_template_string("<!doctype html><html lang=en><title>RepairDesk</title>" + STYLE +
+                                      "<main><small class=brand><span class=brandmark>✦</span>RepairDesk</small>" +
+                                      template + "</main></html>", title=title, **values)
+
+    @app.get("/cards")
+    def cards():
+        if request.remote_addr not in ("127.0.0.1", "::1"):
+            abort(403)
+        with closing(sqlite3.connect(database)) as db:
+            card_rooms = sorted(set(rooms).union(row[0] for row in db.execute("SELECT DISTINCT room FROM resident_cards")))
+        return page("Room QR cards", """<div class=hero><h1>{{title}}</h1><p class=subtitle>Place a card in each flat for quick repair requests.</p></div><button onclick="window.print()">Print cards</button>
+        {% for room in rooms %}<article><h2>Flat {{room}}</h2><img alt="Repair request QR code" src="{{url_for('qr',room=room)}}">
+        <p>Scan to report a repair</p></article>{% endfor %}""", rooms=card_rooms)
+
+    @app.get("/qr/<room>")
+    def qr(room):
+        if not known_room(room):
+            abort(404)
+        drawing = createBarcodeDrawing("QR", value=base + url_for("intake", room=room), width=220, height=220)
+        response = make_response(drawing.asString("svg"))
+        response.mimetype = "image/svg+xml"
+        return response
+
+    @app.route("/room/<room>", methods=["GET", "POST"])
+    def intake(room):
+        if not known_room(room):
+            abort(404)
+        if request.method == "GET":
+            response = make_response(page("Report a repair", """
+            <div class=hero><span class=badge>⌂ &nbsp; Flat {{room}}</span><h1>Let's get it<br>fixed.</h1>
+            <p class=subtitle>Tell us what needs attention and we'll get it to the right person.</p></div>
+            <form class=panel method=post enctype="multipart/form-data" id=repair-form><input type=hidden name=token value="{{token}}">
+            <fieldset class=section style="border:0;padding:0"><legend class=legend>What needs attention?</legend>
+            <div class=choices>{% for t,icon in trades %}<label class=choice><input type=radio name=trade value="{{t}}" {% if loop.first %}checked{% endif %}>
+            <span><span class=icon aria-hidden=true>{{icon}}</span>{{t}}</span></label>{% endfor %}</div></fieldset>
+            <div class=section><span class=legend>Describe it by voice</span>
+            <label class=hint for=language>Spoken language</label>
+            <select id=language class=field style="margin:8px 0 12px">
+            <option value=auto>Detect automatically</option><option value=mr>मराठी · Marathi</option>
+            <option value=hi>हिन्दी · Hindi</option><option value=ta>தமிழ் · Tamil</option>
+            <option value=te>తెలుగు · Telugu</option><option value=en>English</option></select>
+            <button type=button id=record style="background:#dcece0;color:#185637">🎙 &nbsp; Start recording</button>
+            <p class=hint id=voice-status aria-live=polite>Speak about the issue, then tap Stop. Audio is processed on the coordinator's laptop.</p>
+            <div id=original-wrap hidden><label class=legend for=original>What we heard</label>
+            <textarea id=original class=field readonly rows=3></textarea>
+            <p class=hint>Check this against what you said. Record again if it is incorrect.</p></div></div>
+            <div class=section><label class=legend for=details>Review your description</label>
+            <textarea class=field id=details name=details required maxlength=700 placeholder="Where is the issue, and what happened?"></textarea>
+            <div class=counter><span id=count>0</span> / 700</div></div>
+            <div class=section><label class=legend for=photo>Add a photo <span class=hint>(optional)</span></label>
+            <label class=upload for=photo>＋ &nbsp; Take or choose a photo<small id=photo-label>JPEG or PNG · up to 5 MB</small>
+            <input id=photo type=file name=photo accept="image/jpeg,image/png" capture=environment></label>
+            <img class=preview id=preview alt="Selected repair photo preview"></div>
+            <button type=submit id=submit>Send repair request &nbsp; →</button>
+            <p class=foot>You'll receive a link to follow your request.</p></form>
+            <script>
+            const details=document.getElementById('details'), count=document.getElementById('count');
+            details.addEventListener('input',()=>count.textContent=details.value.length);
+            const recordButton=document.getElementById('record'), voiceStatus=document.getElementById('voice-status'), submit=document.getElementById('submit');
+            let recorder, stream, chunks=[], timer;
+            async function convert(blob) {
+              recordButton.disabled=true; submit.disabled=true; voiceStatus.textContent='Translating on the laptop. This can take a few minutes…';
+              const data=new FormData();data.append('audio',blob,'recording');data.append('language',document.getElementById('language').value);
+              try {const response=await fetch('/transcribe',{method:'POST',body:data});
+                const result=await response.json();if(!response.ok) throw new Error(result.error);
+                document.getElementById('original').value=result.original;
+                document.getElementById('original-wrap').hidden=false;
+                details.value=result.text;count.textContent=details.value.length;
+                voiceStatus.textContent='Check what we heard and the English description before sending.';
+              } catch(error){voiceStatus.textContent=error.message || 'Could not process audio. Please type your issue.';}
+              finally{recordButton.disabled=false;submit.disabled=false;recordButton.textContent='🎙  Record again';}
+            }
+            recordButton.addEventListener('click',async()=>{
+              if(recorder && recorder.state==='recording'){recorder.stop();return;}
+              if(!navigator.mediaDevices || !window.MediaRecorder){voiceStatus.textContent='Live recording needs a secure HTTPS link and a supported browser.';return;}
+              try{
+                stream=await navigator.mediaDevices.getUserMedia({audio:true});
+                chunks=[];recorder=new MediaRecorder(stream);
+                recorder.ondataavailable=event=>{if(event.data.size) chunks.push(event.data);};
+                recorder.onerror=()=>{voiceStatus.textContent='Recording failed. Please try again.';};
+                recorder.onstop=()=>{clearTimeout(timer);stream.getTracks().forEach(track=>track.stop());
+                  const blob=new Blob(chunks,{type:recorder.mimeType});if(blob.size) convert(blob);
+                  else {submit.disabled=false;recordButton.disabled=false;recordButton.textContent='🎙  Record again';voiceStatus.textContent='No audio captured. Please try again.';}};
+                recorder.start();submit.disabled=true;recordButton.textContent='■  Stop recording';
+              voiceStatus.textContent='Recording… Speak clearly, then tap Stop.';
+                timer=setTimeout(()=>{if(recorder.state==='recording') recorder.stop();},60000);
+              }catch(error){if(stream) stream.getTracks().forEach(track=>track.stop());submit.disabled=false;
+                voiceStatus.textContent='Could not access the microphone. Allow microphone access and try again.';}
+            });
+            const photo=document.getElementById('photo'), preview=document.getElementById('preview');
+            let previewUrl;
+            photo.addEventListener('change',()=>{if(previewUrl) URL.revokeObjectURL(previewUrl);
+              const file=photo.files[0]; document.getElementById('photo-label').textContent=file?file.name:'JPEG or PNG · up to 5 MB';
+              preview.style.display=file?'block':'none'; if(file){previewUrl=URL.createObjectURL(file);preview.src=previewUrl;}});
+            document.getElementById('repair-form').addEventListener('submit',()=>{const button=document.getElementById('submit');button.disabled=true;button.textContent='Sending…';});
+            </script>""", room=room, token=secrets.token_urlsafe(32),
+            trades=[("Plumbing","◉"),("Electrical","ϟ"),("Lift service","↕"),("Other","✦")]))
+            response.headers["Cache-Control"] = "no-store"
+            return response
+        token = request.form.get("token", "")
+        import re
+        if not re.fullmatch(r"[A-Za-z0-9_-]{43}", token):
+            abort(400)
+        trade = request.form.get("trade")
+        details = request.form.get("details", "").strip()
+        if trade not in [*TRADES, "Other"] or not 1 <= len(details) <= 700:
+            abort(400, "Select a repair type and enter up to 700 characters.")
+        upload = request.files.get("photo")
+        photo = None
+        if upload and upload.filename:
+            photo = upload.read(5 * 1024 * 1024 + 1)
+            if len(photo) > 5 * 1024 * 1024:
+                abort(413, "Choose a photo under 5 MB.")
+            try:
+                with Image.open(BytesIO(photo), formats=["JPEG", "PNG"]) as img:
+                    mime = Image.MIME[img.format]
+                    img.verify()
+            except (UnidentifiedImageError, OSError, SyntaxError, ValueError, Image.DecompressionBombError):
+                abort(400, "Choose a JPEG or PNG photo.")
+        with closing(sqlite3.connect(database)) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            if not db.execute("SELECT 1 FROM mobile_receipts WHERE token=?", (token,)).fetchone():
+                key = db.execute("SELECT coalesce(max(id),0)+1 FROM reports").fetchone()[0]
+                db.execute("INSERT INTO reports(id,unit,trade,text) VALUES(?,?,?,?)",
+                           (key, room, "Review" if trade == "Other" else trade, f"{details} [Room QR · #{key}]"))
+                if photo:
+                    db.execute("INSERT INTO attachments VALUES(?,?,?)", (key, mime, photo))
+                db.execute("INSERT INTO mobile_receipts VALUES(?,?)", (token, key))
+        return redirect(url_for("receipt", token=token), code=303)
+
+    @app.post("/transcribe")
+    def transcribe():
+        nonlocal model
+        audio = request.files.get("audio")
+        language = request.form.get("language", "auto")
+        if language not in ("auto", "mr", "hi", "ta", "te", "en"):
+            return jsonify(error="Please choose a supported language."), 400
+        if not audio or not audio.filename:
+            return jsonify(error="Choose an audio recording first."), 400
+        data = audio.read(6 * 1024 * 1024)
+        if not data:
+            return jsonify(error="The recording is empty."), 400
+        try:
+            with model_lock:
+                if model is None:
+                    sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".voice_deps"))
+                    from faster_whisper import WhisperModel
+                    model_path = os.path.join(os.path.dirname(__file__), ".voice_model_large")
+                    if not os.path.isfile(os.path.join(model_path, "model.bin")):
+                        model_path = os.path.join(os.path.dirname(__file__), ".voice_model")
+                    model = WhisperModel(model_path,
+                                         device="cpu", compute_type="int8", local_files_only=True)
+                selected = None if language == "auto" else language
+                segments, info = model.transcribe(BytesIO(data), task="transcribe", beam_size=5,
+                                                  language=selected, vad_filter=True)
+                original = " ".join(segment.text.strip() for segment in segments).strip()
+                if not original:
+                    return jsonify(error="No speech found. Try recording again."), 400
+                if info.language == "en":
+                    text = original
+                else:
+                    segments, _ = model.transcribe(BytesIO(data), task="translate", beam_size=5,
+                                                   language=selected or info.language, vad_filter=True)
+                    text = " ".join(segment.text.strip() for segment in segments).strip()
+            if not text:
+                return jsonify(error="No speech found. Try recording again."), 400
+            if len(text) > 700:
+                return jsonify(error="Recording is too long. Please record a shorter description."), 400
+            return jsonify(text=text, original=original, language=info.language)
+        except Exception:
+            app.logger.exception("Voice transcription failed")
+            return jsonify(error="Voice processing is unavailable. Please try again or type the issue."), 503
+
+    @app.get("/ticket/<token>")
+    def receipt(token):
+        with closing(sqlite3.connect(database)) as db:
+            row = db.execute("SELECT id,unit,status FROM reports JOIN mobile_receipts ON report_id=id WHERE token=?",
+                             (token,)).fetchone()
+        if not row:
+            abort(404)
+        stage = {"Open": 0, "In progress": 1, "Resolved": 2}.get(row[2], 0)
+        response = make_response(page(f"Repair #{row[0]}", """
+        <div class=hero><span class=badge>✓ &nbsp; Request received</span><h1>We're on it.</h1>
+        <p class=subtitle>Your repair request has been recorded.</p></div><div class=panel>
+        <div class=status><span class=status-icon>⌂</span><div><small>Flat {{room}} · Repair #{{number}}</small><strong>{{status}}</strong></div></div>
+        <strong>Repair progress</strong><ol class=steps>{% for label in ['Open','In progress','Resolved'] %}
+        <li class="{{'done' if loop.index0 <= stage else ''}}">{{label}}</li>{% endfor %}</ol>
+        <p class=hint>Bookmark this page to check for updates. Refresh to see the latest status.</p>
+        <button type=button onclick="location.reload()">Refresh status</button></div>""",
+        room=row[1], number=row[0], status=row[2], stage=stage))
+        response.headers["Cache-Control"] = "no-store"
+        return response
+    return app
+
+
+def phone_host():
+    if sys.platform == "win32":
+        query = ("Get-NetIPConfiguration | Where-Object { $_.IPv4DefaultGateway -and "
+                 "$_.NetAdapter.HardwareInterface -and $_.NetAdapter.Status -eq 'Up' } | "
+                 "Sort-Object { $_.NetIPv4Interface.InterfaceMetric } | "
+                 "ForEach-Object { $_.IPv4Address.IPAddress } | Select-Object -First 1")
+        try:
+            address = subprocess.check_output(["powershell.exe", "-NoProfile", "-Command", query],
+                                              text=True, timeout=10).strip()
+            return str(ipaddress.IPv4Address(address))
+        except (ValueError, OSError, subprocess.SubprocessError):
+            pass
+    return socket.gethostbyname(socket.gethostname())
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--db", default="repairs.sqlite")
+    parser.add_argument("--rooms", default="A-101,B-204,C-301")
+    parser.add_argument("--port", type=int, default=8081)
+    parser.add_argument("--base-url", help="Address reachable from resident phones")
+    args = parser.parse_args()
+    rooms = [room.strip().upper() for room in args.rooms.split(",")]
+    if not all(UNIT.fullmatch(room) for room in rooms):
+        parser.error("Use room numbers like A-101,B-204")
+    base = args.base_url or f"http://{phone_host()}:{args.port}"
+    print(f"Print cards at http://127.0.0.1:{args.port}/cards · Phones connect to {base}", flush=True)
+    app_for(args.db, rooms, base.rstrip("/")).run(host="0.0.0.0", port=args.port)
