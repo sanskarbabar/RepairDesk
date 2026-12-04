@@ -4,6 +4,8 @@ Residents scan a flat's QR code, describe a maintenance problem in their own lan
 
 **Homingo Hack Days · LLM apps · C2: Voice is the interface**
 
+[Watch the 84-second product demo (1080p MP4)](https://raw.githubusercontent.com/sanskarbabar/RepairDesk/main/docs/media/RepairDesk-demo.mp4) to follow one plumbing request from the resident’s personal QR to its resolution in the coordinator dashboard.
+
 ## Run on Windows
 
 Use Python 3.12 with Tkinter. Run the commands from the repository root. Both windows must use the same database. RepairDesk creates it on first launch.

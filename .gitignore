@@ -2,6 +2,7 @@ __pycache__/
 .voice_deps/
 .voice_model/
 .voice_model_large/
+.demo-production/
 cloudflared.exe
 *.sqlite
 *.sqlite-*
