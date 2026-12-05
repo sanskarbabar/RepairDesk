@@ -4,7 +4,7 @@ Residents scan a flat's QR code, describe a maintenance problem in their own lan
 
 **Homingo Hack Days · LLM apps · C2: Voice is the interface**
 
-[Watch the 90-second narrated product demo (1080p MP4)](https://raw.githubusercontent.com/sanskarbabar/RepairDesk/main/docs/media/RepairDesk-demo.mp4) to follow one plumbing request from the resident’s personal QR to its resolution. The video includes Indian-English narration and selectable English captions.
+[Watch the 90-second narrated product demo (1080p MP4)](https://raw.githubusercontent.com/sanskarbabar/RepairDesk/main/docs/media/RepairDesk-demo.mp4). At 0:30, the resident page shows its recording controls and Marathi language option. The narrated walkthrough then follows a typed plumbing report through resolution. English captions are available.
 
 ## Run on Windows
 
