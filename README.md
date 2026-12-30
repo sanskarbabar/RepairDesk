@@ -1,5 +1,7 @@
 # RepairDesk
 
+[![Tests](https://github.com/sanskarbabar/RepairDesk/actions/workflows/tests.yml/badge.svg)](https://github.com/sanskarbabar/RepairDesk/actions/workflows/tests.yml)
+
 Residents scan a flat's QR code, describe a maintenance problem in their own language, and review the English description before sending it. The coordinator sees a short issue summary and can move the ticket from **New** to **In progress** to **Resolved**. Residents scan again to check progress.
 
 **Homingo Hack Days · LLM apps · C2: Voice is the interface**
