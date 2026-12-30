@@ -16,7 +16,7 @@ from io import BytesIO
 from flask import Flask, abort, jsonify, make_response, redirect, render_template_string, request, url_for
 from PIL import Image, UnidentifiedImageError
 from reportlab.graphics.barcode import createBarcodeDrawing
-from repairdesk_app.coordinator import TRADES, UNIT, card_owner, init_db, issue_summary
+from repairdesk_app.coordinator import TRADES, UNIT, card_owner, change_status, init_db, issue_summary
 
 
 CATEGORY_PATHS = {
@@ -295,17 +295,34 @@ def app_for(database, rooms, base):
         if not row:
             abort(404)
         stage = {"Open": 0, "In progress": 1, "Resolved": 2}.get(row[2], 0)
+        badge, heading, message = (
+            ("Request received", "We've got it.", "Your repair request has been recorded."),
+            ("In progress", "We're on it.", "Work on your repair is under way."),
+            ("Resolved", "All fixed.", "This repair has been marked as resolved."))[stage]
         response = make_response(page(f"Repair #{row[0]}", """
-        <div class=hero><span class=badge>✓ &nbsp; Request received</span><h1>We're on it.</h1>
-        <p class=subtitle>Your repair request has been recorded.</p></div><div class=panel>
+        <div class=hero><span class=badge>✓ &nbsp; {{badge}}</span><h1>{{heading}}</h1>
+        <p class=subtitle>{{message}}</p></div><div class=panel>
         <div class=status><span class=status-icon>⌂</span><div><small>Flat {{room}} · Repair #{{number}}</small><strong>{{status}}</strong></div></div>
         <strong>Repair progress</strong><ol class=steps>{% for label in ['Open','In progress','Resolved'] %}
         <li class="{{'done' if loop.index0 <= stage else ''}}">{{label}}</li>{% endfor %}</ol>
         <p class=hint>Bookmark this page to check for updates. Refresh to see the latest status.</p>
-        <button type=button onclick="location.reload()">Refresh status</button></div>""",
+        <button type=button onclick="location.reload()">Refresh status</button>
+        {% if status == 'Resolved' %}<form method=post action="{{url_for('reopen',token=token)}}" style="margin-top:22px">
+        <p class=hint>Is the problem still there?</p>
+        <button style="background:#dcece0;color:#185637">Reopen this request</button></form>{% endif %}</div>""",
+        badge=badge, heading=heading, message=message, token=token,
         room=row[1], number=row[0], status=row[2], stage=stage))
         response.headers["Cache-Control"] = "no-store"
         return response
+
+    @app.post("/ticket/<token>/reopen")
+    def reopen(token):
+        with closing(sqlite3.connect(database)) as db:
+            row = db.execute("SELECT report_id FROM mobile_receipts WHERE token=?", (token,)).fetchone()
+            if not row:
+                abort(404)
+            change_status(db, [row[0]], "Open")
+        return redirect(url_for("receipt", token=token), code=303)
     return app
 
 

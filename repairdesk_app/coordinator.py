@@ -25,7 +25,7 @@ A-101: The lift is stuck with someone inside."""
 # in the same block do not become one incident.
 SIGNALS = (
     ("Water supply outage", "Plumbing", r"\b(no water|water (?:supply )?(?:is )?(?:off|out)|paani nahi|pani nahi)\b"),
-    ("Power outage", "Electrical", r"\b(no power|power (?:cut|outage|is out)|bijli nahi)\b"),
+    ("Power outage", "Electrical", r"\b(no power|power (?:cut|outage|is out)|no electricity|electricity (?:is )?(?:off|out|gone)|bijli nahi)\b"),
     ("Lift unavailable", "Lift service", r"\b(?:lift|elevator)\b.{0,40}\b(?:stuck|broken|not working)\b"),
 )
 
@@ -45,8 +45,21 @@ def incidents(rows):
             if len({unit for _, unit, _ in items}) >= 2}
 
 
+# When wording is ambiguous, prefer flagging a routine report over missing an emergency.
+HAZARD = (r"\b(?:trapped|someone (?:is )?(?:stuck )?inside|stuck in(?:side)? (?:the )?(?:lift|elevator)"
+          r"|spark(?:s|ed|ing)?|smok(?:e|ing|y)|burning|burnt smell"
+          r"|fires?(?! (?:extinguisher|exit|door|drill|escape))"
+          r"|flood(?:s|ed|ing)?(?! ?lights?)"
+          r"|gas (?:\w+ )?(?:smell\w*|leak\w*)|(?:smell\w*|leak\w*) (?:of |like )?(?:\w+ )?gas"
+          r"|shocks?|electrocut\w+|short[- ]circuit\w*)\b")
+# Only a negation directly before the hazard counts, so "no power and smoke" stays urgent.
+NO_HAZARD = (r"\b(?:no|not|without|isn['’]t|(?:nobody|no one)(?: is)?) (?:(?:any|visible|signs? of) )*"
+             + HAZARD + r"(?: (?:or|nor) (?:any )?" + HAZARD + r")*")
+
+
 def needs_attention(report):
-    return bool(re.search(r"\b(trapped|sparking|smoke|flooding|someone inside)\b", report, re.I))
+    text = re.sub(NO_HAZARD, " ", " ".join(report.split()), flags=re.I)
+    return bool(re.search(HAZARD, text, re.I))
 
 
 def work_order(rows):
@@ -64,6 +77,11 @@ TRADES = {
     "Electrical": r"\b(light\w*|power|socket|wir\w*|spark\w*)\b",
     "Lift service": r"\b(lift|elevator)\b",
 }
+# Weaker clues, used only when nothing above matches: "toilet light flickers" stays electrical.
+TRADE_HINTS = {
+    "Plumbing": r"\b(taps|pipes|drains|toilets?|sinks?|(?:wash)?basins?|showers?|flood(?:s|ed|ing)?(?! ?lights?))\b",
+    "Electrical": r"\b(electric\w*|sockets|switch(?:es)?|bulbs?|fuses?|mcb|fans?)\b",
+}
 UNIT = re.compile(r"\b([A-Za-z])[- ]?(\d{2,4})\b")
 
 
@@ -73,7 +91,7 @@ def issue_summary(report):
     def relevance(sentence):
         if needs_attention(sentence):
             return 2
-        return int(any(re.search(pattern, sentence, re.I) for pattern in TRADES.values()))
+        return int(any(re.search(pattern, sentence, re.I) for pattern in (*TRADES.values(), *TRADE_HINTS.values())))
 
     main = max(sentences, key=relevance)
     main = " ".join(main.split())
@@ -101,6 +119,8 @@ def classify(report, model):
     _, signal_trade = symptom(report)
     if signal_trade and signal_trade not in trades:
         trades.append(signal_trade)
+    if not trades:
+        trades = [name for name, pattern in TRADE_HINTS.items() if re.search(pattern, report, re.I)]
     return trades[0] if len(trades) == 1 else "Review"
 
 
@@ -160,6 +180,14 @@ def init_db(db):
             WHERE id NOT IN (SELECT resident_id FROM resident_owners)""").fetchall()
         db.executemany("INSERT INTO resident_owners(resident_id,owner) VALUES(?,?)",
                        ((key, card_owner(card)) for key, card in missing))
+
+
+def change_status(db, tickets, status):
+    """Move tickets to a status. Resolved tickets only change by being reopened."""
+    condition = "status='Resolved'" if status == "Open" else "status!='Resolved'"
+    with db:
+        db.executemany(f"UPDATE reports SET status=? WHERE id=? AND {condition}",
+                       [(status, ticket) for ticket in tickets])
 
 
 def card_owner(card):
@@ -362,8 +390,12 @@ def main():
             selection_text.set(f"{len(selected)} requests selected.")
         else:
             selection_text.set("Select a request to see its full description.")
+        statuses = {str(row[0]): row[3] for row in visible}
+        active = any(statuses.get(item) != "Resolved" for item in selected)
+        closed = any(statuses.get(item) == "Resolved" for item in selected)
         for button in (start_button, resolve_button):
-            button.state(["!disabled"] if selected else ["disabled"])
+            button.state(["!disabled"] if active else ["disabled"])
+        reopen_button.state(["!disabled"] if closed else ["disabled"])
         photo_button.state(["!disabled"] if len(selected) == 1 else ["disabled"])
 
     def export():
@@ -404,9 +436,7 @@ def main():
         ttk.Button(controls, text="Load outage demo", command=lambda: intake.insert("end", "\n" + OUTAGE_SAMPLE + "\n")).pack(side="left")
 
     def set_status(status):
-        with db:
-            db.executemany("UPDATE reports SET status=? WHERE id=? AND status!='Resolved'",
-                           [(status,item) for item in queue.selection() if item.isdecimal()])
+        change_status(db, [item for item in queue.selection() if item.isdecimal()], status)
         refresh()
 
     def save_photo():
@@ -430,6 +460,8 @@ def main():
     start_button.pack(side="left", padx=(0, 8))
     resolve_button = ttk.Button(actions, text="Mark resolved", command=lambda: set_status("Resolved"))
     resolve_button.pack(side="left", padx=(0, 8))
+    reopen_button = ttk.Button(actions, text="Reopen", command=lambda: set_status("Open"))
+    reopen_button.pack(side="left", padx=(0, 8))
     photo_button = ttk.Button(actions, text="Save photo", command=save_photo)
     photo_button.pack(side="left")
     ttk.Button(tools, text="＋  Add reports", command=add_reports).pack(side="left")
