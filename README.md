@@ -44,13 +44,15 @@ Use Python 3.12 with Tkinter. Run the commands from the repository root. Both wi
 
 Personal QR codes link reports to a registered resident. Shared flat cards keep a browser-specific history. Every card link contains a private key, so knowing a flat number or being on the Wi-Fi is not enough to report a repair or use voice. Cards printed before this change need to be reprinted from the cards page, which opens only on the server laptop. SQLite stores tickets, resident links, photos, and status changes locally. Recorded audio is processed in memory.
 
+To keep one device or card from tying up the laptop, the server limits requests per device (120 a minute), recordings per card (6 every 10 minutes, about one minute each), voice jobs (one running and two waiting), and new requests per flat (10 a day). The HTTPS server also caps connections per device.
+
 ## Repository guide
 
 | Location | Contents |
 | --- | --- |
-| [repairdesk_app/](repairdesk_app/) | Coordinator, database setup, mobile intake, HTTPS server, and WhatsApp handler |
+| [repairdesk_app/](repairdesk_app/) | Coordinator, database setup, mobile intake, voice processing, usage limits, HTTPS server, and WhatsApp handler |
 | [examples/](examples/) | Offline resident simulator and sample repair photo |
-| [tests/](tests/) | Automated checks for card access, urgency, trade sorting, ticket submission, tracking, reopening, and retries |
+| [tests/](tests/) | Automated checks for card access, usage limits, urgency, trade sorting, ticket submission, tracking, reopening, and retries |
 | [docs/whatsapp.md](docs/whatsapp.md) | Optional WhatsApp setup and offline walkthrough |
 | [requirements.txt](requirements.txt) · [requirements-voice.txt](requirements-voice.txt) | App dependencies and optional speech dependencies |
 

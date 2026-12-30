@@ -6,12 +6,45 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from cheroot import wsgi
+from cheroot.server import HTTPConnection
 from cheroot.ssl.builtin import BuiltinSSLAdapter
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
+from repairdesk_app.limits import Slots
 from repairdesk_app.mobile import app_for, UNIT
+
+WORKERS = 16
+CONNECTIONS_PER_DEVICE = 4
+
+
+class LazyTLS(BuiltinSSLAdapter):
+    """Finish the TLS handshake in a worker, so a silent client cannot block new connections."""
+    def wrap(self, sock):
+        return (self.context.wrap_socket(sock, server_side=True, do_handshake_on_connect=False),
+                {"wsgi.url_scheme": "https", "HTTPS": "on"})
+
+
+class FairConnection(HTTPConnection):
+    """Limit how many workers one device can hold. The laptop itself is exempt."""
+    workers = Slots(WORKERS, CONNECTIONS_PER_DEVICE)
+
+    def communicate(self):
+        if self.remote_addr == "127.0.0.1":
+            return super().communicate()
+        with self.workers.take(self.remote_addr) as free:
+            return super().communicate() if free else False
+
+
+def https_server(address, app, chain, key):
+    server = wsgi.Server(address, app, numthreads=WORKERS, request_queue_size=64,
+                         accepted_queue_size=64, accepted_queue_timeout=0)
+    server.ConnectionClass = FairConnection
+    server.max_request_header_size = 32 * 1024
+    server.max_request_body_size = 7 * 1024 * 1024
+    server.ssl_adapter = LazyTLS(str(chain), str(key))
+    return server
 
 
 def credentials(address):
@@ -68,8 +101,7 @@ def main():
     root, chain, key = credentials(args.ip)
     base = f"https://{args.ip}:8443"
     app = app_for(args.db, rooms, base)
-    server = wsgi.Server(("0.0.0.0", 8443), app)
-    server.ssl_adapter = BuiltinSSLAdapter(str(chain), str(key))
+    server = https_server(("0.0.0.0", 8443), app, chain, key)
     print(f"Trust this public certificate on the phone: {root}\nQR cards (this laptop only): https://127.0.0.1:8443/cards", flush=True)
     try:
         server.start()

@@ -4,17 +4,22 @@ import hashlib
 import hmac
 import re
 import secrets
-import sys
 import sqlite3
-import threading
-from pathlib import Path
 from contextlib import closing
 from io import BytesIO
 
+from werkzeug.exceptions import HTTPException
 from flask import Flask, abort, jsonify, make_response, redirect, render_template_string, request, url_for
 from PIL import Image, UnidentifiedImageError
 from reportlab.graphics.barcode import createBarcodeDrawing
 from repairdesk_app.coordinator import TRADES, UNIT, card_owner, change_status, init_db, issue_summary
+from repairdesk_app.limits import RateLimiter, Slots
+from repairdesk_app.voice import LANGUAGES, VoiceError, Whisper
+
+REQUESTS_PER_MINUTE = 120  # per device
+RECORDINGS_PER_10_MINUTES = 6  # per card
+VOICE_JOBS = 3  # one running and two waiting, at most one per card
+REPORTS_PER_DAY = 10  # per flat
 
 
 CATEGORY_PATHS = {
@@ -58,11 +63,13 @@ button:disabled{opacity:.65}.foot{color:#7b8a7e;font-size:12px;text-align:center
 </style>"""
 
 
-def app_for(database, rooms, base):
+def app_for(database, rooms, base, voice=None):
     app = Flask(__name__)
     app.config["MAX_CONTENT_LENGTH"] = 6 * 1024 * 1024
-    model_lock = threading.Lock()
-    model = None
+    voice = voice or Whisper()
+    device_requests = RateLimiter(REQUESTS_PER_MINUTE, 60)
+    card_recordings = RateLimiter(RECORDINGS_PER_10_MINUTES, 600)
+    voice_jobs = Slots(VOICE_JOBS)
     with closing(sqlite3.connect(database)) as db, db:
         init_db(db)
         db.execute("INSERT OR REPLACE INTO intake_settings(key,value) VALUES('base_url',?)", (base.rstrip("/"),))
@@ -77,6 +84,18 @@ def app_for(database, rooms, base):
         if (request.remote_addr not in ("127.0.0.1", "::1")
                 or request.host.rsplit(":", 1)[0] not in ("127.0.0.1", "localhost", "[::1]")):
             abort(403)
+
+    @app.before_request
+    def limit_device():
+        if not device_requests.allow(request.remote_addr):
+            abort(429, "Too many requests from this device. Wait a minute and try again.")
+
+    @app.errorhandler(HTTPException)
+    def show_error(error):
+        if request.path.endswith("/transcribe"):
+            return jsonify(error=error.description), error.code
+        return page("Something went wrong", """<div class=hero><h1>{{title}}</h1>
+        <p class=subtitle>{{message}}</p></div>""", message=error.description), error.code
 
     def known_room(room):
         if room in rooms:
@@ -251,6 +270,12 @@ def app_for(database, rooms, base):
         with closing(sqlite3.connect(database)) as db, db:
             db.execute("BEGIN IMMEDIATE")
             if not db.execute("SELECT 1 FROM mobile_receipts WHERE token=?", (token,)).fetchone():
+                today = db.execute("""SELECT count(DISTINCT r.id) FROM reports r
+                    JOIN mobile_receipts m ON m.report_id=r.id JOIN status_history h ON h.report_id=r.id
+                    WHERE r.unit=? AND h.status='Open' AND h.changed_at>datetime('now','-1 day')""", (room,)).fetchone()[0]
+                if today >= REPORTS_PER_DAY:
+                    abort(429, "This flat has reached today's limit for online requests. "
+                               "If it is urgent, call your building coordinator.")
                 key = db.execute("SELECT coalesce(max(id),0)+1 FROM reports").fetchone()[0]
                 db.execute("INSERT INTO reports(id,unit,trade,text) VALUES(?,?,?,?)",
                            (key, room, "Review" if trade == "Other" else trade, f"{details} [Room QR · #{key}]"))
@@ -263,57 +288,42 @@ def app_for(database, rooms, base):
     @app.post("/room/<room>/<key>/transcribe")
     def transcribe_room(room, key):
         check_room(room, key)
-        return transcribe()
+        return transcribe("room:" + room)
 
     @app.post("/resident/<card>/transcribe")
     def transcribe_resident(card):
         with closing(sqlite3.connect(database)) as db:
             if not db.execute("SELECT 1 FROM resident_cards WHERE card=?", (card,)).fetchone():
                 abort(404)
-        return transcribe()
+        return transcribe("card:" + card)
 
-    def transcribe():
-        nonlocal model
+    def transcribe(card):
         audio = request.files.get("audio")
         language = request.form.get("language", "auto")
-        if language not in ("auto", "mr", "hi", "ta", "te", "en"):
+        if language not in LANGUAGES:
             return jsonify(error="Please choose a supported language."), 400
         if not audio or not audio.filename:
             return jsonify(error="Choose an audio recording first."), 400
-        data = audio.read(6 * 1024 * 1024)
+        data = audio.read()
         if not data:
             return jsonify(error="The recording is empty."), 400
-        try:
-            with model_lock:
-                if model is None:
-                    root = Path(__file__).resolve().parent.parent
-                    sys.path.insert(0, str(root / ".voice_deps"))
-                    from faster_whisper import WhisperModel
-                    model_path = root / ".voice_model_large"
-                    if not (model_path / "model.bin").is_file():
-                        model_path = root / ".voice_model"
-                    model = WhisperModel(str(model_path),
-                                         device="cpu", compute_type="int8", local_files_only=True)
-                selected = None if language == "auto" else language
-                segments, info = model.transcribe(BytesIO(data), task="transcribe", beam_size=5,
-                                                  language=selected, vad_filter=True)
-                original = " ".join(segment.text.strip() for segment in segments).strip()
-                if not original:
-                    return jsonify(error="No speech found. Try recording again."), 400
-                if info.language == "en":
-                    text = original
-                else:
-                    segments, _ = model.transcribe(BytesIO(data), task="translate", beam_size=5,
-                                                   language=selected or info.language, vad_filter=True)
-                    text = " ".join(segment.text.strip() for segment in segments).strip()
-            if not text:
-                return jsonify(error="No speech found. Try recording again."), 400
-            if len(text) > 700:
-                return jsonify(error="Recording is too long. Please record a shorter description."), 400
-            return jsonify(text=text, original=original, language=info.language)
-        except Exception:
-            app.logger.exception("Voice transcription failed")
-            return jsonify(error="Voice processing is unavailable. Please try again or type the issue."), 503
+        with voice_jobs.take(card) as free:
+            if not free:
+                return jsonify(error="Voice is busy right now. Try again in a few minutes or type the issue."), 503
+            if not card_recordings.allow(card):
+                return jsonify(error="Too many recordings from this card. Please type the issue or try again later."), 429
+            try:
+                original, text, spoken = voice(data, language)
+            except VoiceError as error:
+                return jsonify(error=str(error)), 400
+            except Exception:
+                app.logger.exception("Voice transcription failed")
+                return jsonify(error="Voice processing is unavailable. Please try again or type the issue."), 503
+        if not original or not text:
+            return jsonify(error="No speech found. Try recording again."), 400
+        if len(text) > 700:
+            return jsonify(error="Recording is too long. Please record a shorter description."), 400
+        return jsonify(text=text, original=original, language=spoken)
 
     @app.get("/ticket/<token>")
     def receipt(token):
