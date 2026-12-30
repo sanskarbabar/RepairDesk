@@ -42,7 +42,7 @@ Use Python 3.12 with Tkinter. Run the commands from the repository root. Both wi
 3. Choose a category and spoken language. Tap **Start recording**, describe the issue, then tap **Stop recording**. Review the description, optionally add a photo, and submit. Speech processing runs locally on the CPU and can take several minutes.
 4. In the coordinator, click **Refresh**, select the ticket, and choose **Start work** or **Mark resolved**. Rescan the QR on the phone to see the updated status. If a resolved problem comes back, the resident can tap **Reopen this request** on its progress page, or the coordinator can select it and choose **Reopen**.
 
-Personal QR codes link reports to a registered resident. Shared flat cards keep a browser-specific history. SQLite stores tickets, resident links, photos, and status changes locally. Recorded audio is processed in memory.
+Personal QR codes link reports to a registered resident. Shared flat cards keep a browser-specific history. Every card link contains a private key, so knowing a flat number or being on the Wi-Fi is not enough to report a repair or use voice. Cards printed before this change need to be reprinted from the cards page, which opens only on the server laptop. SQLite stores tickets, resident links, photos, and status changes locally. Recorded audio is processed in memory.
 
 ## Repository guide
 
@@ -50,7 +50,7 @@ Personal QR codes link reports to a registered resident. Shared flat cards keep 
 | --- | --- |
 | [repairdesk_app/](repairdesk_app/) | Coordinator, database setup, mobile intake, HTTPS server, and WhatsApp handler |
 | [examples/](examples/) | Offline resident simulator and sample repair photo |
-| [tests/](tests/) | Automated checks for urgency, trade sorting, ticket submission, tracking, reopening, and retries |
+| [tests/](tests/) | Automated checks for card access, urgency, trade sorting, ticket submission, tracking, reopening, and retries |
 | [docs/whatsapp.md](docs/whatsapp.md) | Optional WhatsApp setup and offline walkthrough |
 | [requirements.txt](requirements.txt) · [requirements-voice.txt](requirements-voice.txt) | App dependencies and optional speech dependencies |
 

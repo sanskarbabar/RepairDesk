@@ -70,7 +70,7 @@ def main():
     app = app_for(args.db, rooms, base)
     server = wsgi.Server(("0.0.0.0", 8443), app)
     server.ssl_adapter = BuiltinSSLAdapter(str(chain), str(key))
-    print(f"Trust this public certificate on the phone: {root}\nResident form: {base}/room/{rooms[0]}", flush=True)
+    print(f"Trust this public certificate on the phone: {root}\nQR cards (this laptop only): https://127.0.0.1:8443/cards", flush=True)
     try:
         server.start()
     except KeyboardInterrupt:

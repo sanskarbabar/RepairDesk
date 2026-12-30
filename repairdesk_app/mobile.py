@@ -1,12 +1,10 @@
-"""Room QR cards and resident intake for a trusted local Wi-Fi network."""
+"""Room QR cards and resident intake. Only someone holding a card can open its form."""
 import argparse
 import hashlib
+import hmac
 import re
 import secrets
-import socket
-import subprocess
 import sys
-import ipaddress
 import sqlite3
 import threading
 from pathlib import Path
@@ -68,6 +66,17 @@ def app_for(database, rooms, base):
     with closing(sqlite3.connect(database)) as db, db:
         init_db(db)
         db.execute("INSERT OR REPLACE INTO intake_settings(key,value) VALUES('base_url',?)", (base.rstrip("/"),))
+        db.execute("INSERT OR IGNORE INTO intake_settings(key,value) VALUES('card_secret',?)", (secrets.token_urlsafe(32),))
+        card_secret = db.execute("SELECT value FROM intake_settings WHERE key='card_secret'").fetchone()[0]
+
+    def room_key(room):
+        return hmac.new(card_secret.encode(), room.encode(), hashlib.sha256).hexdigest()[:32]
+
+    def laptop_only():
+        # The Host check keeps cards private when a tunnel forwards public requests to this port.
+        if (request.remote_addr not in ("127.0.0.1", "::1")
+                or request.host.rsplit(":", 1)[0] not in ("127.0.0.1", "localhost", "[::1]")):
+            abort(403)
 
     def known_room(room):
         if room in rooms:
@@ -90,8 +99,7 @@ def app_for(database, rooms, base):
 
     @app.get("/cards")
     def cards():
-        if request.remote_addr not in ("127.0.0.1", "::1"):
-            abort(403)
+        laptop_only()
         with closing(sqlite3.connect(database)) as db:
             card_rooms = sorted(set(rooms).union(row[0] for row in db.execute("SELECT DISTINCT room FROM resident_cards")))
         return page("Room QR cards", """<div class=hero><h1>{{title}}</h1><p class=subtitle>Place a card in each flat for quick repair requests.</p></div><button onclick="window.print()">Print cards</button>
@@ -100,17 +108,26 @@ def app_for(database, rooms, base):
 
     @app.get("/qr/<room>")
     def qr(room):
+        laptop_only()
         if not known_room(room):
             abort(404)
-        drawing = createBarcodeDrawing("QR", value=base + url_for("intake", room=room), width=220, height=220)
+        drawing = createBarcodeDrawing("QR", value=base + url_for("intake", room=room, key=room_key(room)), width=220, height=220)
         response = make_response(drawing.asString("svg"))
         response.mimetype = "image/svg+xml"
         return response
 
     @app.route("/room/<room>", methods=["GET", "POST"])
-    def intake(room):
-        if not known_room(room):
+    def outdated_card(room):
+        return page("Card needs replacing", """<div class=hero><h1>{{title}}</h1>
+        <p class=subtitle>This QR card is no longer valid. Ask your building coordinator for a new one.</p></div>"""), 403
+
+    def check_room(room, key):
+        if not hmac.compare_digest(key.encode(), room_key(room).encode()) or not known_room(room):
             abort(404)
+
+    @app.route("/room/<room>/<key>", methods=["GET", "POST"])
+    def intake(room, key):
+        check_room(room, key)
         return resident_intake(room)
 
     def resident_intake(room, card=None):
@@ -177,7 +194,7 @@ def app_for(database, rooms, base):
             async function convert(blob) {
               recordButton.disabled=true; submit.disabled=true; voiceStatus.textContent='Translating on the laptop. This can take a few minutes…';
               const data=new FormData();data.append('audio',blob,'recording');data.append('language',document.getElementById('language').value);
-              try {const response=await fetch('/transcribe',{method:'POST',body:data});
+              try {const response=await fetch(location.pathname+'/transcribe',{method:'POST',body:data});
                 const result=await response.json();if(!response.ok) throw new Error(result.error);
                 document.getElementById('original').value=result.original;
                 document.getElementById('original-wrap').hidden=false;
@@ -243,7 +260,18 @@ def app_for(database, rooms, base):
                 db.execute("INSERT INTO receipt_history(token,owner) VALUES(?,?)", (token, owner))
         return finish(redirect(url_for("receipt", token=token), code=303))
 
-    @app.post("/transcribe")
+    @app.post("/room/<room>/<key>/transcribe")
+    def transcribe_room(room, key):
+        check_room(room, key)
+        return transcribe()
+
+    @app.post("/resident/<card>/transcribe")
+    def transcribe_resident(card):
+        with closing(sqlite3.connect(database)) as db:
+            if not db.execute("SELECT 1 FROM resident_cards WHERE card=?", (card,)).fetchone():
+                abort(404)
+        return transcribe()
+
     def transcribe():
         nonlocal model
         audio = request.files.get("audio")
@@ -326,31 +354,16 @@ def app_for(database, rooms, base):
     return app
 
 
-def phone_host():
-    if sys.platform == "win32":
-        query = ("Get-NetIPConfiguration | Where-Object { $_.IPv4DefaultGateway -and "
-                 "$_.NetAdapter.HardwareInterface -and $_.NetAdapter.Status -eq 'Up' } | "
-                 "Sort-Object { $_.NetIPv4Interface.InterfaceMetric } | "
-                 "ForEach-Object { $_.IPv4Address.IPAddress } | Select-Object -First 1")
-        try:
-            address = subprocess.check_output(["powershell.exe", "-NoProfile", "-Command", query],
-                                              text=True, timeout=10).strip()
-            return str(ipaddress.IPv4Address(address))
-        except (ValueError, OSError, subprocess.SubprocessError):
-            pass
-    return socket.gethostbyname(socket.gethostname())
-
-
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--db", default="repairs.sqlite")
     parser.add_argument("--rooms", default="A-101,B-204,C-301")
     parser.add_argument("--port", type=int, default=8081)
-    parser.add_argument("--base-url", help="Address reachable from resident phones")
+    parser.add_argument("--base-url", help="Public HTTPS address, if a tunnel forwards to this port")
     args = parser.parse_args()
     rooms = [room.strip().upper() for room in args.rooms.split(",")]
     if not all(UNIT.fullmatch(room) for room in rooms):
         parser.error("Use room numbers like A-101,B-204")
-    base = args.base_url or f"http://{phone_host()}:{args.port}"
-    print(f"Print cards at http://127.0.0.1:{args.port}/cards · Phones connect to {base}", flush=True)
-    app_for(args.db, rooms, base.rstrip("/")).run(host="0.0.0.0", port=args.port)
+    base = args.base_url or f"http://127.0.0.1:{args.port}"
+    print(f"Print cards at http://127.0.0.1:{args.port}/cards · Card address: {base}", flush=True)
+    app_for(args.db, rooms, base.rstrip("/")).run(host="127.0.0.1", port=args.port)
