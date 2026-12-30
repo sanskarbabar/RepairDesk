@@ -255,10 +255,17 @@ def main():
     parser.add_argument("--db", type=Path, default=Path("repairs.sqlite"))
     args = parser.parse_args()
     import tkinter as tk
-    from tkinter import filedialog, messagebox, ttk
     db = sqlite3.connect(args.db)
     init_db(db)
     root = tk.Tk()
+    build_window(root, db, args.model)
+    root.mainloop()
+    db.close()
+
+
+def build_window(root, db, model=None):
+    import tkinter as tk
+    from tkinter import filedialog, messagebox, ttk
     root.title("RepairDesk | Maintenance intake")
     root.geometry("1100x700")
     root.minsize(760, 500)
@@ -425,7 +432,7 @@ def main():
         controls.pack(fill="x")
         def process():
             try:
-                ingest(db, intake.get("1.0", "end"), args.model)
+                ingest(db, intake.get("1.0", "end"), model)
             except Exception as error:
                 messagebox.showerror("Intake failed", str(error), parent=dialog)
                 return
@@ -468,8 +475,6 @@ def main():
     ttk.Button(tools, text="Export technician handoff", command=export).pack(side="left", padx=8)
     queue.bind("<<TreeviewSelect>>", update_selection)
     refresh()
-    root.mainloop()
-    db.close()
 
 
 if __name__ == "__main__":

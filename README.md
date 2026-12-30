@@ -52,10 +52,10 @@ To keep one device or card from tying up the laptop, the server limits requests 
 | --- | --- |
 | [repairdesk_app/](repairdesk_app/) | Coordinator, database setup, mobile intake, voice processing, usage limits, HTTPS server, and WhatsApp handler |
 | [examples/](examples/) | Offline resident simulator and sample repair photo |
-| [tests/](tests/) | Automated checks for card access, usage limits, urgency, trade sorting, ticket submission, tracking, reopening, and retries |
+| [tests/](tests/) | Automated checks for the coordinator window, voice intake, card access, usage limits, urgency, trade sorting, ticket submission, tracking, reopening, and retries |
 | [docs/whatsapp.md](docs/whatsapp.md) | Optional WhatsApp setup and offline walkthrough |
 | [requirements.txt](requirements.txt) · [requirements-voice.txt](requirements-voice.txt) | App dependencies and optional speech dependencies |
 
-For a text-only trial on the laptop, run `python -m repairdesk_app.mobile --db demo.sqlite` and open [local QR cards](http://127.0.0.1:8081/cards). To run the automated checks, use `python -m unittest discover -v`.
+For a text-only trial on the laptop, run `python -m repairdesk_app.mobile --db demo.sqlite` and open [local QR cards](http://127.0.0.1:8081/cards). To run the automated checks, use `python -m unittest discover -v`. They cover the path from a phone report through the coordinator window to the resident's progress page. To include the real speech model on Windows, set `REPAIRDESK_VOICE_TEST=1` first; this can take a few minutes.
 
 The repository contains the application source, tests, and demo asset. Each installation creates its own database and TLS files. Downloaded models, local libraries, credentials, and resident records stay outside Git.
