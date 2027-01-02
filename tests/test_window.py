@@ -2,15 +2,18 @@
 import re
 import sqlite3
 import tempfile
+import time
 import tkinter as tk
 import unittest
+from datetime import date
 from io import BytesIO
 from pathlib import Path
 from unittest import mock
 
 from PIL import Image
 
-from repairdesk_app.coordinator import build_window, ingest
+from repairdesk_app import window
+from repairdesk_app.coordinator import ingest
 from repairdesk_app.mobile import app_for
 from tests.test_mobile import card_path
 
@@ -35,12 +38,24 @@ class CoordinatorWindowTest(unittest.TestCase):
         except tk.TclError as error:
             self.skipTest(f"no display: {error}")
         self.addCleanup(self.root.destroy)
-        build_window(self.root, self.db)
+        poll = mock.patch.object(window, "POLL_MS", 20)
+        poll.start()
+        self.addCleanup(poll.stop)
+        window.build_window(self.root, self.db)
         self.queue = next(w for w in widgets(self.root) if w.winfo_class() == "Treeview")
 
     def button(self, text):
         return next(w for w in widgets(self.root)
-                    if w.winfo_class() in ("TButton", "TRadiobutton") and w.cget("text") == text)
+                    if w.winfo_class() == "TButton" and w.cget("text") == text
+                    or w.winfo_class() == "TRadiobutton" and re.fullmatch(text + r"  \d+", w.cget("text")))
+
+    def wait_for(self, tickets):
+        """The list follows the phone server without a click."""
+        deadline = time.monotonic() + 5
+        while self.tickets() != tickets and time.monotonic() < deadline:
+            self.root.update()
+            time.sleep(.01)
+        self.assertEqual(self.tickets(), tickets)
 
     def click(self, text):
         self.assertFalse(self.button(text).instate(["disabled"]), f"{text} is disabled")
@@ -73,8 +88,7 @@ class CoordinatorWindowTest(unittest.TestCase):
             self.assertIn(text, self.phone.get(ticket).get_data(as_text=True).replace("&#39;", "'"))
 
         self.assertEqual(self.tickets(), [])
-        self.click("↻  Refresh")
-        self.assertEqual(self.tickets(), ["#1"])
+        self.wait_for(["#1"])
         resident_sees("We've got it.")
         self.select(1)
         self.click("Start work")
@@ -100,15 +114,15 @@ class CoordinatorWindowTest(unittest.TestCase):
 
         self.assertEqual(enabled(), [])
         self.select(2)
-        self.assertEqual(enabled(), ["Start work", "Mark resolved", "Save photo"])
+        self.assertEqual(enabled(), ["Start work", "Mark resolved"])
         self.select(1)
-        self.assertEqual(enabled(), ["Reopen", "Save photo"])
+        self.assertEqual(enabled(), ["Reopen"])
         self.click("Reopen")
-        self.assertEqual([row["Status"] for row in self.rows()], ["Open", "Open"])
+        self.assertEqual([row["Status"] for row in self.rows()], ["New", "New"])
 
     def test_urgent_and_shared_issues_come_first(self):
         ingest(self.db, "C-301: Tap dripping\nB-201: No water today\nB-305: Water is off\nA-101: Gas smell in kitchen")
-        self.click("↻  Refresh")
+        self.click("New")
         self.assertEqual([row["Attention"] for row in self.rows()], ["Check first", "Shared issue?", "Shared issue?", "Routine"])
         self.assertEqual(self.rows()[0]["Unit"], "A-101")
         chooser = next(w for w in widgets(self.root) if w.winfo_class() == "TCombobox")
@@ -121,18 +135,50 @@ class CoordinatorWindowTest(unittest.TestCase):
         image = BytesIO()
         Image.new("RGB", (4, 4), "blue").save(image, "PNG")
         self.report(card_path(self.database, "B-204"), "Tap leaking", image.getvalue())
-        self.click("↻  Refresh")
+        self.wait_for(["#1"])
         self.select(1)
         photo, handoff = self.folder / "photo.png", self.folder / "handoff.txt"
         with mock.patch("tkinter.filedialog.asksaveasfilename", side_effect=[str(photo), str(handoff)]):
             self.click("Save photo")
-            self.click("Export technician handoff")
+            self.click("Export for technician")
         self.assertEqual(photo.read_bytes(), image.getvalue())
         self.assertIn("#1 | B-204 | Plumbing | Open\nTap leaking", handoff.read_text(encoding="utf-8"))
 
+    def test_new_requests_leave_the_selection_alone(self):
+        path = card_path(self.database, "B-204")
+        self.report(path, "Tap leaking")
+        self.wait_for(["#1"])
+        self.select(1)
+        self.report(path, "Sink blocked")
+        self.wait_for(["#2", "#1"])
+        self.assertEqual(self.queue.selection(), ("1",))
+        story = next(w for w in widgets(self.root) if w.winfo_class() == "Text")
+        self.assertEqual(story.get("1.0", "end-1c"), "Tap leaking")
+        self.assertEqual(self.button("New").cget("text"), "New  2")
+
+    def test_priority_stays_in_view(self):
+        self.report(card_path(self.database, "B-204"), "Gas smell in the kitchen")
+        self.click("All")
+        for size in (self.root.minsize(), (1500, 900)):
+            self.root.geometry("{}x{}".format(*size))
+            self.root.update()
+            columns = self.queue["displaycolumns"]
+            self.assertIn("Attention", columns)
+            self.assertLessEqual(sum(self.queue.column(name, "width") for name in ("#0", *columns)), self.queue.winfo_width())
+
+    def test_problem_does_not_repeat_the_flat(self):
+        self.assertEqual(window.problem("B-204", "Flat B-204: Tap dripping [Room QR · #7]"), "Tap dripping")
+        self.assertEqual(window.problem("B-204", "Leak from B-304"), "Leak from B-304")
+
+    def test_dates_read_naturally(self):
+        today = date(2027, 1, 1)
+        self.assertEqual([window.friendly_date(day, today) for day in ("2027-01-01", "2026-12-31", "2026-12-09", None)],
+                         ["Today", "Yesterday", "9 Dec 2026", "Date unknown"])
+
     def test_reports_can_be_pasted(self):
-        self.click("＋  Add reports")
-        next(w for w in widgets(self.root) if w.winfo_class() == "Text").insert("end", "B-204: Toilet blocked\nA-101: Lift is stuck")
+        self.click("Paste reports")
+        dialog = next(w for w in self.root.winfo_children() if w.winfo_class() == "Toplevel")
+        next(w for w in widgets(dialog) if w.winfo_class() == "Text").insert("end", "B-204: Toilet blocked\nA-101: Lift is stuck")
         self.click("Add reports")
         self.assertEqual({(row["Unit"], row["Trade"]) for row in self.rows()}, {("B-204", "Plumbing"), ("A-101", "Lift service")})
 
@@ -148,7 +194,7 @@ class CoordinatorWindowTest(unittest.TestCase):
         self.assertTrue(pdf.read_bytes().startswith(b"%PDF"))
         card = self.db.execute("SELECT card FROM resident_cards").fetchone()[0]
         self.report("/resident/" + card, "Tap leaking")
-        self.click("↻  Refresh")
+        self.wait_for(["#1"])
         self.assertEqual([(row["Resident"], row["Unit"]) for row in self.rows()], [("Maya Joshi", "B-204")])
 
 

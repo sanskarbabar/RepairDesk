@@ -42,7 +42,7 @@ Use Python 3.12 with Tkinter. Run the commands from the repository root. Both wi
 1. Connect the phone and laptop to the same trusted Wi-Fi. For this local HTTPS demo, install the **public** `RepairDesk-CA.cer` printed by the server as a trusted CA certificate on your own test phone. On Android, search Settings for **Install a certificate** and choose **CA certificate**. Keep the private keys on the laptop.
 2. In the coordinator window, choose **Add resident**, enter a name and flat, and save the QR PDF. Scan it with the phone. For a shared flat card, open [room QR cards](https://127.0.0.1:8443/cards) on the server laptop.
 3. Choose a category and spoken language. Tap **Start recording**, describe the issue, then tap **Stop recording**. Review the description, optionally add a photo, and submit. Speech processing runs locally on the CPU and can take several minutes.
-4. In the coordinator, click **Refresh**, select the ticket, and choose **Start work** or **Mark resolved**. Rescan the QR on the phone to see the updated status. If a resolved problem comes back, the resident can tap **Reopen this request** on its progress page, or the coordinator can select it and choose **Reopen**.
+4. The request appears in the coordinator within a few seconds. Select it to see the full description and photo, then choose **Start work** or **Mark resolved**. Rescan the QR on the phone to see the updated status. If a resolved problem comes back, the resident can tap **Reopen this request** on its progress page, or the coordinator can select it and choose **Reopen**.
 
 Personal QR codes link reports to a registered resident. Shared flat cards keep a browser-specific history. Every card link contains a private key, so knowing a flat number or being on the Wi-Fi is not enough to report a repair or use voice. Cards printed before this change need to be reprinted from the cards page, which opens only on the server laptop. SQLite stores tickets, resident links, photos, and status changes locally. Recorded audio is processed in memory.
 
@@ -52,7 +52,7 @@ To keep one device or card from tying up the laptop, the server limits requests 
 
 | Location | Contents |
 | --- | --- |
-| [repairdesk_app/](repairdesk_app/) | Coordinator, database setup, mobile intake, voice processing, usage limits, HTTPS server, and WhatsApp handler |
+| [repairdesk_app/](repairdesk_app/) | Coordinator window, database setup, mobile intake, voice processing, usage limits, HTTPS server, and WhatsApp handler |
 | [examples/](examples/) | Offline resident simulator and sample repair photo |
 | [tests/](tests/) | Automated checks for the coordinator window, voice intake, card access, usage limits, urgency, trade sorting, ticket submission, tracking, reopening, and retries |
 | [docs/whatsapp.md](docs/whatsapp.md) | Optional WhatsApp setup and offline walkthrough |

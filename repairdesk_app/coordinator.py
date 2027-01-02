@@ -85,8 +85,13 @@ TRADE_HINTS = {
 UNIT = re.compile(r"\b([A-Za-z])[- ]?(\d{2,4})\b")
 
 
+def resident_words(report):
+    """The report without the source note that intake adds."""
+    return re.sub(r"\s*\[(?:Room QR|WhatsApp photo) · #\d+\]\s*$", "", report).strip()
+
+
 def issue_summary(report):
-    text = re.sub(r"\s*\[Room QR · #\d+\]\s*$", "", report).strip()
+    text = resident_words(report)
     sentences = re.split(r"(?<=[.!?।])\s+|[\r\n]+", text)
     def relevance(sentence):
         if needs_attention(sentence):
@@ -244,7 +249,7 @@ def resident_dialog(root, db):
         messagebox.showinfo("Resident QR", f"QR code for flat {flat} saved. Open the PDF to scan or print it.", parent=dialog)
         dialog.destroy()
 
-    ttk.Button(panel, text="Save resident and generate QR", command=save).pack(fill="x")
+    ttk.Button(panel, text="Save resident and generate QR", command=save, style="Primary.TButton").pack(fill="x")
     name.focus_set()
     dialog.grab_set()
 
@@ -255,226 +260,14 @@ def main():
     parser.add_argument("--db", type=Path, default=Path("repairs.sqlite"))
     args = parser.parse_args()
     import tkinter as tk
+    from .window import build_window, enable_sharp_text
     db = sqlite3.connect(args.db)
     init_db(db)
+    enable_sharp_text()
     root = tk.Tk()
     build_window(root, db, args.model)
     root.mainloop()
     db.close()
-
-
-def build_window(root, db, model=None):
-    import tkinter as tk
-    from tkinter import filedialog, messagebox, ttk
-    root.title("RepairDesk | Maintenance intake")
-    root.geometry("1100x700")
-    root.minsize(760, 500)
-    root.configure(bg="#f1f5ef")
-    style = ttk.Style(root)
-    style.theme_use("clam")
-    style.configure("TFrame", background="#f1f5ef")
-    style.configure("TLabel", background="#f1f5ef", foreground="#173e31", font=("Segoe UI", 10))
-    style.configure("Title.TLabel", font=("Segoe UI", 22, "bold"))
-    style.configure("Sub.TLabel", foreground="#687c70")
-    style.configure("TButton", font=("Segoe UI", 10), padding=(12, 8))
-    style.configure("Primary.TButton", background="#1a6348", foreground="white")
-    style.map("Primary.TButton", background=[("active", "#287b59"), ("disabled", "#c3d2c5")],
-              foreground=[("disabled", "#73887a")])
-    style.configure("Treeview", rowheight=34, font=("Segoe UI", 10), background="white",
-                    fieldbackground="white", foreground="#173e31")
-    style.configure("Treeview.Heading", font=("Segoe UI", 10, "bold"), padding=8)
-    panel = ttk.Frame(root, padding=24)
-    panel.pack(fill="both", expand=True)
-    header = ttk.Frame(panel)
-    header.pack(fill="x")
-    ttk.Label(header, text="RepairDesk", style="Title.TLabel").pack(side="left")
-    ttk.Label(panel, text="Manage resident requests and track repairs", style="Sub.TLabel").pack(anchor="w")
-    info = tk.StringVar()
-    ttk.Label(panel, textvariable=info, font=("Segoe UI", 11, "bold")).pack(anchor="w", pady=(18, 8))
-    status_bar = ttk.Frame(panel)
-    status_bar.pack(fill="x", pady=(0, 10))
-    status_filter = tk.StringVar(value="Open")
-    for label, value in (("New", "Open"), ("In progress", "In progress"), ("Resolved", "Resolved"), ("All", "All")):
-        ttk.Radiobutton(status_bar, text=label, value=value, variable=status_filter,
-                        command=lambda: refresh()).pack(side="left", padx=(0, 18))
-    filters_bar = ttk.Frame(panel)
-    filters_bar.pack(fill="x", pady=(0, 8))
-    ttk.Label(filters_bar, text="Shared issues").pack(side="left", padx=(0, 8))
-    incident_filter = tk.StringVar(value="All reports")
-    chooser = ttk.Combobox(filters_bar, textvariable=incident_filter, state="readonly", width=45)
-    chooser.pack(side="left", fill="x", expand=True)
-    ttk.Label(filters_bar, text="Resident").pack(side="left", padx=8)
-    resident_filter = ttk.Combobox(filters_bar, state="readonly", width=24)
-    resident_filter.pack(side="left")
-    list_frame = ttk.Frame(panel)
-    list_frame.pack(fill="both", expand=True)
-    queue = ttk.Treeview(list_frame, columns=("Ticket", "Unit", "Resident", "Trade", "Status", "Attention", "Report"),
-                         show="tree headings", selectmode="extended")
-    queue.heading("#0", text="Date received")
-    queue.column("#0", width=145, minwidth=120, stretch=False)
-    queue.tag_configure("priority", background="#ffebd6")
-    for col, width in zip(queue["columns"], (60, 65, 130, 100, 95, 95, 340)):
-        queue.heading(col, text="Main issue" if col == "Report" else col)
-        queue.column(col, width=width, minwidth=60, stretch=(col == "Report"))
-    scrollbar = ttk.Scrollbar(list_frame, orient="vertical", command=queue.yview)
-    queue.configure(yscrollcommand=scrollbar.set)
-    scrollbar.pack(side="right", fill="y")
-    queue.pack(fill="both", expand=True)
-    selection_text = tk.StringVar(value="Select a request to see its full description.")
-    details_label = ttk.Label(panel, textvariable=selection_text, wraplength=980, justify="left")
-    details_label.pack(anchor="w", fill="x", pady=(12, 4))
-    actions = ttk.Frame(panel)
-    actions.pack(fill="x", pady=(8, 0))
-    tools = ttk.Frame(panel)
-    tools.pack(fill="x", pady=(12, 0))
-
-    visible = []
-
-    def refresh(event=None):
-        queue.delete(*queue.get_children())
-        dated = db.execute("""
-            SELECT r.id,r.unit,r.trade,r.status,r.text,
-                CASE WHEN h.status='Open' THEN date(h.changed_at,'localtime') END,p.resident_id,p.name
-            FROM reports r LEFT JOIN status_history h
-              ON h.rowid=(SELECT MIN(h2.rowid) FROM status_history h2 WHERE h2.report_id=r.id)
-            LEFT JOIN report_residents p ON p.report_id=r.id
-        """).fetchall()
-        rows = [row[:5] for row in dated]
-        dates = {row[0]: row[5] for row in dated}
-        owners = {row[0]: (row[6], row[7]) for row in dated}
-        resident_options = {f"{name} · {room}": key for key,name,room in
-                            db.execute("SELECT id,name,room FROM resident_cards ORDER BY name,room")}
-        resident_filter["values"] = ["All residents", "Unlinked requests", *resident_options]
-        if resident_filter.get() not in resident_filter["values"]:
-            resident_filter.current(0)
-        selection = resident_filter.get()
-        groups = incidents(rows)
-        filters = {}
-        shared = set()
-        for (block, label), items in groups.items():
-            units = {unit for _, unit, _ in items}
-            ids = {key for key, _, _ in items}
-            filters[f"Block {block} / {label} / {len(units)} flats"] = ids
-            shared.update(ids)
-        chooser["values"] = ["All reports", *filters]
-        if incident_filter.get() not in filters:
-            incident_filter.set("All reports")
-        selected_ids = filters.get(incident_filter.get())
-
-        def rank(row):
-            if row[3] == "Resolved":
-                return 3
-            if needs_attention(row[4]):
-                return 0
-            return 1 if row[0] in shared else 2
-
-        visible[:] = sorted((row for row in rows
-                             if (selected_ids is None or row[0] in selected_ids)
-                             and (selection == "All residents" or owners[row[0]][0] == resident_options.get(selection))
-                             and (status_filter.get() == "All" or row[3] == status_filter.get())),
-                            key=lambda row: (dates[row[0]] or "", -rank(row), row[0]), reverse=True)
-        date_groups = {}
-        for row in visible:
-            key, *values = row
-            level = rank(row)
-            attention = ("Check first", "Shared issue?", "Routine", "Closed")[level]
-            unit, trade, status, report = values
-            date = dates[key] or "Date unknown"
-            if date not in date_groups:
-                date_groups[date] = queue.insert("", "end", text=date, open=True)
-            queue.insert(date_groups[date], "end", iid=str(key), values=[f"#{key}", unit, owners[key][1] or "Unlinked", trade, status, attention, issue_summary(report)],
-                         tags=("priority",) if level == 0 else ())
-        total, active = db.execute("SELECT count(*),count(CASE WHEN status!='Resolved' THEN 1 END) FROM reports").fetchone()
-        info.set(f"{active} active requests     ·     {total} total     ·     {len(groups)} possible shared issues")
-        update_selection()
-
-    def update_selection(event=None):
-        selected = [item for item in queue.selection() if item.isdecimal()]
-        if len(selected) == 1:
-            row = next((row for row in visible if str(row[0]) == selected[0]), None)
-            selection_text.set(f"#{row[0]}  ·  {row[1]}  ·  {row[2]}\n{row[4]}" if row else "Select a request to see its full description.")
-        elif selected:
-            selection_text.set(f"{len(selected)} requests selected.")
-        else:
-            selection_text.set("Select a request to see its full description.")
-        statuses = {str(row[0]): row[3] for row in visible}
-        active = any(statuses.get(item) != "Resolved" for item in selected)
-        closed = any(statuses.get(item) == "Resolved" for item in selected)
-        for button in (start_button, resolve_button):
-            button.state(["!disabled"] if active else ["disabled"])
-        reopen_button.state(["!disabled"] if closed else ["disabled"])
-        photo_button.state(["!disabled"] if len(selected) == 1 else ["disabled"])
-
-    def export():
-        if not visible:
-            messagebox.showinfo("Technician handoff", "Add reports to prepare a handoff.")
-            return
-        path = filedialog.asksaveasfilename(defaultextension=".txt", initialfile="technician-handoff.txt")
-        if path:
-            try:
-                Path(path).write_text(work_order(visible), encoding="utf-8")
-            except OSError as error:
-                messagebox.showerror("Export failed", str(error))
-
-    chooser.bind("<<ComboboxSelected>>", refresh)
-    resident_filter.bind("<<ComboboxSelected>>", refresh)
-
-    def add_reports():
-        dialog = tk.Toplevel(root)
-        dialog.title("Add reports")
-        dialog.geometry("600x380")
-        frame = ttk.Frame(dialog, padding=20)
-        frame.pack(fill="both", expand=True)
-        ttk.Label(frame, text="Paste one resident report per line").pack(anchor="w")
-        intake = tk.Text(frame, height=9, wrap="word", font=("Segoe UI", 10))
-        intake.pack(fill="both", expand=True, pady=10)
-        controls = ttk.Frame(frame)
-        controls.pack(fill="x")
-        def process():
-            try:
-                ingest(db, intake.get("1.0", "end"), model)
-            except Exception as error:
-                messagebox.showerror("Intake failed", str(error), parent=dialog)
-                return
-            dialog.destroy()
-            refresh()
-        ttk.Button(controls, text="Add reports", command=process, style="Primary.TButton").pack(side="left")
-        ttk.Button(controls, text="Load example", command=lambda: intake.insert("end", "\n" + SAMPLE + "\n")).pack(side="left", padx=5)
-        ttk.Button(controls, text="Load outage demo", command=lambda: intake.insert("end", "\n" + OUTAGE_SAMPLE + "\n")).pack(side="left")
-
-    def set_status(status):
-        change_status(db, [item for item in queue.selection() if item.isdecimal()], status)
-        refresh()
-
-    def save_photo():
-        selected = [item for item in queue.selection() if item.isdecimal()]
-        photo = db.execute("SELECT mime,photo FROM attachments WHERE report_id=?",
-                           (selected[0],)).fetchone() if len(selected) == 1 else None
-        if not photo:
-            messagebox.showinfo("Resident photo", "Select one report with a resident photo.")
-            return
-        ext = ".png" if photo[0] == "image/png" else ".jpg"
-        path = filedialog.asksaveasfilename(initialfile=f"repair-{selected[0]}{ext}", defaultextension=ext)
-        if path:
-            try:
-                Path(path).write_bytes(photo[1])
-            except OSError as error:
-                messagebox.showerror("Save failed", str(error))
-
-    ttk.Button(header, text="↻  Refresh", command=refresh).pack(side="right")
-    ttk.Button(header, text="Add resident", command=lambda: resident_dialog(root, db)).pack(side="right", padx=8)
-    start_button = ttk.Button(actions, text="Start work", command=lambda: set_status("In progress"), style="Primary.TButton")
-    start_button.pack(side="left", padx=(0, 8))
-    resolve_button = ttk.Button(actions, text="Mark resolved", command=lambda: set_status("Resolved"))
-    resolve_button.pack(side="left", padx=(0, 8))
-    reopen_button = ttk.Button(actions, text="Reopen", command=lambda: set_status("Open"))
-    reopen_button.pack(side="left", padx=(0, 8))
-    photo_button = ttk.Button(actions, text="Save photo", command=save_photo)
-    photo_button.pack(side="left")
-    ttk.Button(tools, text="＋  Add reports", command=add_reports).pack(side="left")
-    ttk.Button(tools, text="Export technician handoff", command=export).pack(side="left", padx=8)
-    queue.bind("<<TreeviewSelect>>", update_selection)
-    refresh()
 
 
 if __name__ == "__main__":
