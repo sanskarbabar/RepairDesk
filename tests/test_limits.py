@@ -108,7 +108,8 @@ class HttpsServerTest(unittest.TestCase):
             _, chain, key = server.credentials(IPv4Address("127.0.0.1"))
         app = mobile.app_for(str(Path(folder.name) / "test.sqlite"), ["B-204"], "https://desk.test")
         self.server = server.https_server(("127.0.0.1", 0), app, chain, key)
-        self.server.error_log = lambda *args, **kwargs: None
+        self.errors = []
+        self.server.error_log = lambda message='', *args, **kwargs: self.errors.append(message)
         self.server.prepare()
         thread = threading.Thread(target=self.server.serve)
         thread.start()
@@ -135,6 +136,17 @@ class HttpsServerTest(unittest.TestCase):
         start = time.monotonic()
         self.assertEqual(self.get(), 403)
         self.assertLess(time.monotonic() - start, 3)
+
+    def test_phones_that_reject_the_certificate_do_no_harm(self):
+        workers = list(self.server.requests._threads)
+        for _ in range(server.WORKERS * 2):
+            with socket.create_connection(("127.0.0.1", self.port), timeout=5) as raw:
+                with self.assertRaises(ssl.SSLCertVerificationError):
+                    ssl.create_default_context().wrap_socket(raw, server_hostname="127.0.0.1")
+        time.sleep(0.5)
+        self.assertEqual(self.get(), 403)
+        self.assertEqual([worker.is_alive() for worker in workers], [True] * server.WORKERS)
+        self.assertEqual(self.errors, [])
 
     def test_one_device_cannot_hold_every_worker(self):
         # Loopback is normally exempt, so report the silent connections as another device.

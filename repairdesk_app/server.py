@@ -2,6 +2,7 @@
 import argparse
 import ipaddress
 import os
+import ssl
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -30,11 +31,26 @@ class FairConnection(HTTPConnection):
     """Limit how many workers one device can hold. The laptop itself is exempt."""
     workers = Slots(WORKERS, CONNECTIONS_PER_DEVICE)
 
+    secured = False
+
     def communicate(self):
         if self.remote_addr == "127.0.0.1":
-            return super().communicate()
+            return self.answer()
         with self.workers.take(self.remote_addr) as free:
-            return super().communicate() if free else False
+            return self.answer() if free else False
+
+    def answer(self):
+        try:
+            if not self.secured:
+                self.socket.do_handshake()
+                self.secured = True
+        except OSError:
+            # Timeouts, dropped connections and phones that do not trust the certificate yet.
+            return False
+        try:
+            return super().communicate()
+        except ssl.SSLError:
+            return False  # The client closed the connection before reading the reply.
 
 
 def https_server(address, app, chain, key):
