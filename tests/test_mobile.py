@@ -55,6 +55,14 @@ class CardAccessTest(unittest.TestCase):
                 self.assertEqual(self.client.get(path, environ_base={"REMOTE_ADDR": "192.168.1.9"}).status_code, 403)
                 self.assertEqual(self.client.get(path, headers={"Host": "desk.example.com"}).status_code, 403)
 
+    def test_cards_page_shows_every_flat_in_a_large_building(self):
+        flats = [f"A-{number}" for number in range(101, 251)]
+        client = app_for(self.database, flats, "https://desk.test").test_client()
+        page = client.get("/cards").get_data(as_text=True)
+        images = re.findall(r'src="(/qr/[^"]+)"', page)
+        self.assertEqual(images, [f"/qr/{flat}" for flat in flats])
+        self.assertEqual({client.get(image).status_code for image in images}, {200})
+
     def test_personal_card_links_the_resident(self):
         with closing(sqlite3.connect(self.database)) as db:
             _, card = register_resident(db, "Maya", "B-204")

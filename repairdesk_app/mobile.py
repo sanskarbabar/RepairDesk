@@ -52,7 +52,6 @@ button{width:100%;border:0;border-radius:13px;background:#17563e;color:white;fon
 button:disabled{opacity:.65}.foot{color:#7b8a7e;font-size:12px;text-align:center;margin:18px 0 0}
 .status{display:flex;gap:14px;align-items:center;background:#edf6ee;border-radius:16px;padding:17px;margin:20px 0}.status-icon{display:grid;place-items:center;background:#d5ead8;border-radius:50%;width:44px;height:44px;font-size:22px}.status strong{display:block}.status small{color:#62796a}
 .steps{list-style:none;padding:0;margin:25px 0}.steps li{position:relative;padding:0 0 22px 36px;color:#829087}.steps li:before{content:'';position:absolute;left:5px;top:4px;width:12px;height:12px;border:2px solid #c5d2c6;border-radius:50%;background:white}.steps li:not(:last-child):after{content:'';position:absolute;left:12px;top:21px;width:2px;height:26px;background:#dce6dc}.steps li.done{color:#20583b;font-weight:700}.steps li.done:before{background:#2b8052;border-color:#2b8052}
-.qr-card{break-inside:avoid;border:1px dashed #aaa;padding:16px;text-align:center;margin:12px}.qr-card img{width:190px;height:190px}
 .new-request,.progress-link{display:flex;align-items:center;justify-content:space-between;min-height:48px;text-decoration:none;font-weight:700}
 .new-request{padding:12px 18px;background:#184f3d;color:white;border-radius:14px;margin-bottom:20px}.new-request span{font-size:22px}
 .request-card{background:white;border:1px solid #dbe5dc;border-radius:18px;padding:16px 18px 0;margin-bottom:12px;box-shadow:0 3px 14px #173e3109}
@@ -61,6 +60,45 @@ button:disabled{opacity:.65}.foot{color:#7b8a7e;font-size:12px;text-align:center
 .progress-link{border-top:1px solid #e3eae4;color:#205a40;font-size:14px}.progress-link span{font-size:20px}
 @media print{body{background:white}button{display:none}main{max-width:none}.panel{box-shadow:none}}
 </style>"""
+
+
+CARDS_PAGE = """<style>
+main{max-width:1180px}.hero{display:flex;flex-wrap:wrap;align-items:flex-end;justify-content:space-between;gap:22px}.hero h1{margin:0 0 8px}
+.tools{display:flex;gap:10px;flex:0 1 410px}.tools .field{flex:1;min-width:0}.tools button{width:auto;white-space:nowrap;padding:14px 20px}
+.cards{display:grid;grid-template-columns:repeat(auto-fill,minmax(230px,1fr));gap:20px;margin:0;padding:0;list-style:none}
+.qr-card{display:flex;flex-direction:column;background:#fff;border:1px solid #dbe5dc;border-radius:22px;overflow:hidden;text-align:center;box-shadow:0 3px 14px #173e3109;transition:transform .2s ease,box-shadow .2s ease,border-color .2s ease}
+.qr-card:hover,.qr-card:focus-within{transform:translateY(-4px);border-color:#9fc4aa;box-shadow:0 16px 34px #17563e1f}
+.qr-card[hidden]{display:none}.flat{background:#184f3d;color:#fff;padding:15px 16px 14px}.flat small{display:block;font-size:13px;color:#c9e2d2}
+.flat h2{font:normal 30px/1.1 'DM Serif Text',serif;margin:2px 0 0;overflow-wrap:anywhere}.qr-card img{display:block;width:100%;max-width:200px;aspect-ratio:1;margin:18px auto 10px}
+.scan{font-weight:700;margin:0 16px 4px}.local{color:#5c6f63;font-size:14px;line-height:1.55;margin:0 16px 16px}.local span{display:block}
+.qr-card button{margin-top:auto;border-radius:0;background:#edf6ee;color:#185637;font-size:14px;min-height:46px;padding:12px;transition:background .2s ease}.qr-card button:hover{background:#dcece0}
+button:focus-visible{outline:3px solid #7dbb94;outline-offset:-3px}.tools button:hover{background:#1f6b4e}.note{margin:26px 0 0;overflow-wrap:anywhere}.none{text-align:center;padding:50px 0;color:#63756a}
+@media (max-width:560px){.tools{flex:1 1 100%}.cards{grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}.qr-card img{width:calc(100% - 24px)}.flat h2{font-size:24px}}
+@media (prefers-reduced-motion:reduce){.qr-card,.qr-card button{transition:none}.qr-card:hover,.qr-card:focus-within{transform:none}}
+@media print{@page{size:A4;margin:12mm}main{padding:0}.brand,.hero,.note,.none{display:none}.cards{display:block;font-size:0;orphans:1;widows:1}
+.qr-card{display:inline-block;width:calc(50% - 5mm);margin:0 2.5mm 4mm;break-inside:avoid;box-shadow:none;border:1px dashed #8a998f;border-radius:0;font-size:16px;transform:none}
+.flat{background:#fff;color:#183b31;padding:3mm 0 0}.flat small{color:#526558}.qr-card img{width:47mm;max-width:none;margin:0 auto}.local{margin-bottom:3mm}.qr-card button{display:none}
+.printing-one .qr-card:not(.chosen){display:none}}
+</style>
+<header class=hero><div><h1>{{title}}</h1><p class=subtitle>Place a card in each flat for quick repair requests. <span id=shown aria-live=polite>{{rooms|length}} card{{'' if rooms|length == 1 else 's'}}</span></p></div>
+<div class=tools><input class=field id=find type=search placeholder="Find a flat" aria-label="Find a flat" autocomplete=off>
+<button type=button id=print-all>Print cards</button></div></header>
+<ul class=cards>{% for room in rooms %}<li class=qr-card data-room="{{room}}"><div class=flat><small>Flat</small><h2>{{room}}</h2></div>
+<img alt="Repair request QR code for flat {{room}}" src="{{url_for('qr',room=room)}}">
+<p class=scan>Scan to report a repair</p><p class=local><span lang=mr>दुरुस्तीसाठी स्कॅन करा</span><span lang=hi>मरम्मत के लिए स्कैन करें</span></p>
+<button type=button aria-label="Print the card for flat {{room}}">Print this card</button></li>{% endfor %}</ul>
+<p class=none id=none hidden>No flat matches that search.</p>
+<p class="hint note">These cards open {{address}}. If the laptop's Wi-Fi address changes, print them again.</p>
+<script>
+const cards=[...document.querySelectorAll('.qr-card')], find=document.getElementById('find'), plain=text=>text.toLowerCase().replace(/[^a-z0-9]/g,'');
+find.addEventListener('input',()=>{const wanted=plain(find.value);let shown=0;
+  cards.forEach(card=>{card.hidden=!plain(card.dataset.room).includes(wanted);shown+=!card.hidden;});
+  document.getElementById('shown').textContent=shown+(shown===1?' card':' cards');document.getElementById('none').hidden=shown>0;});
+document.getElementById('print-all').addEventListener('click',()=>window.print());
+cards.forEach(card=>card.querySelector('button').addEventListener('click',()=>{
+  document.body.classList.add('printing-one');card.classList.add('chosen');window.print();}));
+window.addEventListener('afterprint',()=>{document.body.classList.remove('printing-one');cards.forEach(card=>card.classList.remove('chosen'));});
+</script>"""
 
 
 def app_for(database, rooms, base, voice=None):
@@ -87,7 +125,8 @@ def app_for(database, rooms, base, voice=None):
 
     @app.before_request
     def limit_device():
-        if not device_requests.allow(request.remote_addr):
+        # The laptop's cards page loads one QR image per flat, which can exceed the limit in a large building.
+        if request.endpoint != "qr" and not device_requests.allow(request.remote_addr):
             abort(429, "Too many requests from this device. Wait a minute and try again.")
 
     @app.errorhandler(HTTPException)
@@ -121,9 +160,7 @@ def app_for(database, rooms, base, voice=None):
         laptop_only()
         with closing(sqlite3.connect(database)) as db:
             card_rooms = sorted(set(rooms).union(row[0] for row in db.execute("SELECT DISTINCT room FROM resident_cards")))
-        return page("Room QR cards", """<div class=hero><h1>{{title}}</h1><p class=subtitle>Place a card in each flat for quick repair requests.</p></div><button onclick="window.print()">Print cards</button>
-        {% for room in rooms %}<article class=qr-card><h2>Flat {{room}}</h2><img alt="Repair request QR code" src="{{url_for('qr',room=room)}}">
-        <p>Scan to report a repair</p></article>{% endfor %}""", rooms=card_rooms)
+        return page("Room QR cards", CARDS_PAGE, rooms=card_rooms, address=base)
 
     @app.get("/qr/<room>")
     def qr(room):
